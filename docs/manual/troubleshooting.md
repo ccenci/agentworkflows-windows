@@ -1,0 +1,73 @@
+# Troubleshooting
+
+Use this page when a run fails or behaves unexpectedly.
+
+## Common problems
+
+| Problem | Likely cause | What to do |
+| --- | --- | --- |
+| `FileNotFoundError: agent-bus` or `No such file or directory` during startup | `agent-bus` is not on `PATH`. | Install AgentBus (`pipx install agent-bus` or `uv tool install agent-bus`) and ensure its bin directory is on `PATH` before invoking `runner`. |
+| `BusUnavailable: agent-bus socket did not appear` | The `agent-bus serve` subprocess failed to start or the socket took more than 10 s to appear. | Check `{run_dir}/bus/server.log` for startup errors. Common causes: another process holds the socket, workspace not writable. |
+| `TimeoutError: agents did not report ready: ['reviewer']` | One or more agents did not emit `AGENT_READY` within `defaults.agent_ready_timeout_seconds`. | Check `agents/{name}/stderr.log` and `agents/{name}/stdout.log`. The agent may have crashed, rejected the bootstrap prompt, or timed out itself. Increase `agent_ready_timeout_seconds` if the model startup is slow. |
+| `RuntimeError: agents exited before ready: ['reviewer']` | An agent process exited before emitting `AGENT_READY`. | Check `agents/{name}/stderr.log` for the exit reason. Common causes: bad `command` path, missing executable, or environment misconfiguration. |
+| `RuntimeError: stage {id} failed: timeout after {N}s` | The stage did not satisfy all completion criteria within `timeout_seconds`. | Check which criteria were not met. Run `cat bus/storage/*.jsonl` to see which events arrived. Check whether the required output files exist under `stages/{id}/outputs/`. Increase `timeout_seconds` or investigate agent behaviour. |
+| `RuntimeError: stage {id} failed: agent {name} reported STAGE_FAILED` | An agent emitted `STAGE_FAILED`. | Check the `STAGE_FAILED` event body in the bus log (`bus/storage/*.jsonl`) and `agents/{name}/stdout.log` for the reason. |
+| `RuntimeError: required artifact missing: {name}` | A file declared in `artifacts` with `required: true` was not produced. | Check whether the responsible agent wrote the file to `outputs_dir`. Verify the `path` in the artifact declaration matches where the agent wrote the file (both are relative to the run directory). |
+| `WorkflowError: … schema validation failed` | The workflow YAML does not conform to the schema. | Run `runner validate workflow.yaml` for the exact field path and error message. Fix the field and re-validate. |
+| `WorkflowError: missing required input: {name}` | A required input has no value and no default. | Supply the value in `--input inputs.yaml` or add a `default` to the workflow YAML. |
+| `WorkflowError: duplicate agent names` or `duplicate stage id` | Two agents or stages share the same `name`/`id`. | Ensure every `agents[].name` and `stages[].id` is unique within the workflow. |
+| Stage completion criterion never satisfied — source filter | An agent emitted `STAGE_COMPLETE` but the criterion requires a different source. | Check that the agent's `AGENTIC_AGENT_NAME` matches the `source` listed in the event criterion. The agent must use `--source "$AGENTIC_AGENT_NAME"` when emitting. |
+| Stage instruction file not found | `instructions.{agent}` references a path that does not resolve relative to `workflow.yaml`. | Verify the path exists. Paths in `instructions` are resolved relative to the directory containing `workflow.yaml`. |
+
+## Diagnosing a run
+
+```bash
+# 1. Check overall outcome
+cat {run_dir}/summary.md
+
+# 2. Find which stage failed
+for f in {run_dir}/stages/*/status.json; do
+  python -m json.tool "$f"
+done
+
+# 3. Check bus events in order
+cat {run_dir}/bus/storage/*.jsonl | python -m json.tool | less
+
+# 4. Check a specific agent's output
+cat {run_dir}/agents/{name}/stdout.log
+cat {run_dir}/agents/{name}/stderr.log
+
+# 5. Check what instruction the agent received
+cat {run_dir}/stages/{stage-id}/instructions/{agent-name}.md
+
+# 6. Check what files the agent produced
+ls -la {run_dir}/stages/{stage-id}/outputs/
+```
+
+## Bus server did not start
+
+Check `{run_dir}/bus/server.log` first:
+
+```bash
+cat {run_dir}/bus/server.log
+```
+
+If the log is empty, the server exited immediately. Verify:
+1. `agent-bus version` works in the same shell.
+2. The run directory is writable.
+3. No stale `bus.sock` from a previous run occupies the same path. The `agent-bus` server removes stale sockets on startup, but a leftover socket from a crashed run that still has a process holding it open will block startup.
+
+## Bootstrap prompt issues
+
+The rendered bootstrap prompt is written to `agents/{name}/bootstrap.md` even in dry-run mode. Check it if an agent behaves unexpectedly:
+
+1. All 8 substitutions (`{agent_name}`, `{agent_role}`, `{workflow_name}`, `{run_id}`, `{scope}`, `{bus_socket}`, `{events_log}`, `{permission}`) should have their literal placeholder text replaced.
+2. If `bootstrap_prompt_file` is set, the extra prompt should appear after the `---` separator.
+
+## Model configuration
+
+If the agent model is unreachable:
+
+1. Check that `COPILOT_PROVIDER_BASE_URL` (or the custom `api_key_env` variable) is set in the environment where `runner` is invoked.
+2. Check `agents/{name}/stderr.log` for authentication or network errors.
+3. If `model.offline: true`, verify the model endpoint is accessible locally.

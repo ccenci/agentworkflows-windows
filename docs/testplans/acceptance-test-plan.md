@@ -1,0 +1,371 @@
+# Acceptance test plan
+
+## Status
+
+| Field | Value |
+| --- | --- |
+| Date | 2026-06-04 |
+| Status | Draft |
+| Tested sources | `docs/requirements/functional-requirements.md`, `docs/designs/arch-overview.md` |
+
+## 1. Purpose
+
+This plan defines acceptance validation for the agentic workflow runner MVP. The runner is a CLI orchestration engine that loads workflow YAML, spawns agent subprocesses, drives them through sequential stages over AgentBus, and writes a structured run directory.
+
+## 2. Source documents
+
+| Source | Coverage |
+| --- | --- |
+| `docs/requirements/product-overview.md` | Product vision, users, core concepts, MVP boundaries. |
+| `docs/requirements/functional-requirements.md` | FR-001 through FR-020. |
+| `docs/designs/arch-overview.md` | Module map, run lifecycle, stage state machine, agent lifecycle, concurrency model. |
+
+## 3. Quality gates
+
+| Priority | Gate |
+| --- | --- |
+| P0 | Valid workflow YAML loads without error; invalid YAML produces clear error messages with field paths. |
+| P0 | All agent processes are started before any stage begins; a missing `AGENT_READY` produces a clear timeout or crash error. |
+| P0 | Stage instructions are delivered to each participating agent via directed bus events. |
+| P0 | A `STAGE_FAILED` event aborts the run immediately with `WORKFLOW_ABORT` (interrupt). |
+| P0 | Stage timeout terminates the stage with a clear reason after the declared seconds. |
+| P0 | `AGENTIC_AGENT_PERMISSION` is set correctly for every agent. |
+| P0 | `finally` block executes on any outcome: agents shut down, bus stops, summary is written. |
+| P1 | Input normalisation honours required fields, defaults, and override precedence. |
+| P1 | Event criteria (source-set, count) and file criteria are evaluated correctly. |
+| P1 | Dry-run mode validates and renders prompts without starting bus or agents. |
+| P1 | Run directory layout matches specification. |
+| P1 | `runner validate` catches all schema violations with stable exit codes. |
+
+## 4. Test environment
+
+Use isolated temporary directories for all automated tests.
+
+| Item | Expectation |
+| --- | --- |
+| OS | Linux or macOS (Unix domain sockets required by AgentBus). |
+| Runtime | Python 3.12+. |
+| `agent-bus` | Real `agent-bus` CLI available on PATH for integration tests. |
+| Agent stubs | Lightweight shell scripts or Python scripts that emit bus events on cue. |
+| Run directory | Temporary directory per test; cleaned up after the test. |
+| Bus socket | Default `bus/bus.sock` inside the temporary run directory. |
+
+## 5. Test data and fixtures
+
+| Fixture | Example values |
+| --- | --- |
+| Workflow names | `code-review`, `test.workflow`, `w-1` |
+| Invalid workflow names | `""`, `_starts-invalid`, `name/with/slash`, 65-character name |
+| Agent names | `reviewer`, `summariser`, `coder` |
+| Stage IDs | `fetch`, `review.loop`, `stage-1` |
+| Inputs | `pr_url: "https://example.com/pr/1"`, `count: 3` |
+| Permission values | `review_only`, `code_suggestion_allowed` |
+| Completion event types | `STAGE_COMPLETE`, `READY_FOR_REVIEW` (custom) |
+| Bootstrap substitutions | All 8 placeholder strings and their replacements |
+
+## 6. Acceptance test suites
+
+### ATP-001: Workflow loading and schema validation
+
+**References:** FR-001  
+**Priority:** P0  
+**Method:** Unit tests and CLI integration tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-001.1 | Load a valid minimal workflow YAML. | `load_workflow()` returns a `Workflow` with correct `name`, `agents`, `stages`. |
+| ATP-001.2 | Load a workflow with all optional fields set. | All fields are populated correctly in the dataclasses. |
+| ATP-001.3 | YAML missing `apiVersion`. | `WorkflowError` with field path and message. |
+| ATP-001.4 | YAML with invalid `metadata.name` pattern. | `WorkflowError` naming the invalid field. |
+| ATP-001.5 | YAML with `metadata.name` exceeding 64 characters. | `WorkflowError`. |
+| ATP-001.6 | Two agents with the same `name`. | `WorkflowError: duplicate agent names`. |
+| ATP-001.7 | Two stages with the same `id`. | `WorkflowError: duplicate stage id`. |
+| ATP-001.8 | Stage `agents` list references an unknown agent. | `WorkflowError` naming the unknown agent. |
+| ATP-001.9 | Stage with neither `agents` nor `instructions`. | `WorkflowError`. |
+| ATP-001.10 | `runner validate` on valid workflow. | Exit `0`; output includes `OK: workflow={name} agents={N} stages={M}`. |
+| ATP-001.11 | `runner validate` on invalid workflow. | Exit `1`; output includes `INVALID:` and the validation message. |
+
+### ATP-002: Input normalisation
+
+**References:** FR-002  
+**Priority:** P1  
+**Method:** Unit tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-002.1 | All required inputs supplied. | Normalised dict contains all supplied values. |
+| ATP-002.2 | Optional input absent; default declared. | Default value is used. |
+| ATP-002.3 | Optional input supplied; default declared. | Supplied value overrides default. |
+| ATP-002.4 | Required input absent, no default. | `WorkflowError: missing required input: {name}`. |
+| ATP-002.5 | Extra key not declared in workflow. | Key is passed through without error. |
+| ATP-002.6 | Inputs file is an empty YAML document (`null`). | Treated as empty dict; required-field check applies. |
+
+### ATP-003: Run directory layout
+
+**References:** FR-003  
+**Priority:** P1  
+**Method:** Integration test.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-003.1 | `execute()` completes (dry run or real). | Subdirs `inputs/`, `prompts/`, `bus/`, `agents/`, `stages/`, `artifacts/` are created. |
+| ATP-003.2 | Run dir path has missing parents. | Parents are created automatically. |
+| ATP-003.3 | `workflow.yaml` is copied. | `{run_dir}/workflow.yaml` matches source. |
+| ATP-003.4 | Inputs file is supplied. | `{run_dir}/inputs.yaml` is created. |
+| ATP-003.5 | `inputs.normalized.json` is written. | File exists; JSON matches merged inputs. |
+
+### ATP-004: Bootstrap prompt rendering
+
+**References:** FR-005  
+**Priority:** P0  
+**Method:** Unit tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-004.1 | Render standard bootstrap for a `review_only` agent. | All 8 placeholders are replaced; `{permission}` → `review_only`. |
+| ATP-004.2 | Render standard bootstrap for a `code_suggestion_allowed` agent. | `{permission}` → `code_suggestion_allowed`. |
+| ATP-004.3 | `bootstrap_prompt_file` is set. | Extra prompt is appended after `---` separator. |
+| ATP-004.4 | `bootstrap_prompt_file` is not set. | No separator or extra content appended. |
+| ATP-004.5 | Rendered prompt is written to `agents/{name}/bootstrap.md`. | File exists and matches rendered text. |
+| ATP-004.6 | Placeholder `{bus_socket}` contains the correct socket path. | Value matches `bus/bus.sock` inside the run dir. |
+
+### ATP-005: Agent process spawning and environment
+
+**References:** FR-006  
+**Priority:** P0  
+**Method:** Integration tests with a stub agent that writes its environment to a file.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-005.1 | Start an agent with default command. | Process is spawned; `pid` file is written. |
+| ATP-005.2 | Start an agent with custom `command`. | The custom executable is invoked. |
+| ATP-005.3 | Bootstrap prompt is delivered via stdin. | Agent reads the full prompt before stdin is closed. |
+| ATP-005.4 | `AGENTIC_SCOPE` is set to `{name}.{run_id}`. | Agent process sees correct env var. |
+| ATP-005.5 | `AGENTIC_BUS_SOCKET` points to the correct socket. | Agent can connect to the bus. |
+| ATP-005.6 | `AGENTIC_AGENT_PERMISSION` matches declared `permission`. | `review_only` or `code_suggestion_allowed` as declared. |
+| ATP-005.7 | `COPILOT_MODEL` is set from `model.name`. | Env var matches workflow declaration. |
+| ATP-005.8 | `model.api_key_env` remapping. | Value of the named host variable becomes `COPILOT_PROVIDER_API_KEY` in the agent env. |
+| ATP-005.9 | Per-agent `env` overrides are applied. | Declared key-value pairs appear in agent env. |
+| ATP-005.10 | `stdout.log` and `stderr.log` capture agent output. | Files exist; agent output is written there. |
+
+### ATP-006: AGENT_READY collection
+
+**References:** FR-007  
+**Priority:** P0  
+**Method:** Integration tests with stub agents.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-006.1 | All agents emit `AGENT_READY` before the deadline. | First stage begins normally. |
+| ATP-006.2 | One agent emits `AGENT_READY` after a short delay. | Runner waits and proceeds once all agents are ready. |
+| ATP-006.3 | An agent does not emit `AGENT_READY` within the deadline. | `TimeoutError` naming the missing agent. |
+| ATP-006.4 | An agent process exits before emitting `AGENT_READY`. | `RuntimeError` naming the crashed agent, raised before the deadline. |
+| ATP-006.5 | Multiple agents: one ready immediately, one slow. | Runner collects both; proceeds once all are seen. |
+
+### ATP-007: Stage instruction dispatch
+
+**References:** FR-008  
+**Priority:** P0  
+**Method:** Integration tests; inspect bus event history.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-007.1 | Stage with two agents and `instructions` entries. | `STAGE_START` broadcast and two directed `STAGE_INSTRUCTION` events are emitted. |
+| ATP-007.2 | `STAGE_INSTRUCTION` body for agent with `instructions` entry. | Body matches the content of the referenced prompt file. |
+| ATP-007.3 | `STAGE_INSTRUCTION` for agent with no `instructions` entry. | Body contains a default message derived from the stage description. |
+| ATP-007.4 | `STAGE_INSTRUCTION` metadata. | Includes `stage_id`, `run_dir`, `outputs_dir`, `inputs`. |
+| ATP-007.5 | Instruction file is written to `stages/{id}/instructions/{agent}.md`. | File exists and matches the dispatched body. |
+| ATP-007.6 | `outputs_dir` in metadata points to `stages/{id}/outputs/`. | Directory is created; path in metadata is accurate. |
+
+### ATP-008: Event completion criteria evaluation
+
+**References:** FR-009  
+**Priority:** P0  
+**Method:** Unit tests on `EventCriterionState` and integration tests with stub agents.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-008.1 | Default criteria: all agents emit `STAGE_COMPLETE`. | Stage advances when the last agent's `STAGE_COMPLETE` is received. |
+| ATP-008.2 | Source-list criterion: `source: [a, b]`. | Stage does not advance until both `a` and `b` have emitted the required type. |
+| ATP-008.3 | Source-list criterion: only one of two emits. | Stage waits; criterion not satisfied. |
+| ATP-008.4 | Single-source criterion: `source: "a"`. | Satisfied after one emission from `a`. |
+| ATP-008.5 | Count criterion: `count: 3`, no source. | Satisfied after 3 emissions of the type from any source. |
+| ATP-008.6 | Count criterion: `count: 3`, only 2 emitted before timeout. | Timeout; criterion not satisfied. |
+| ATP-008.7 | Multiple criteria must all be satisfied. | Stage advances only when every criterion is satisfied simultaneously. |
+| ATP-008.8 | Event with non-matching `metadata.stage_id` is ignored. | Criterion state does not advance. |
+| ATP-008.9 | Event without `metadata.stage_id` is accepted permissively. | Criterion state advances. |
+
+### ATP-009: File completion criteria evaluation
+
+**References:** FR-010  
+**Priority:** P0  
+**Method:** Integration tests; create/absent files during stage execution.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-009.1 | File exists at start of stage poll. | File criterion satisfied immediately on first loop iteration. |
+| ATP-009.2 | File created by agent during stage execution. | Criterion satisfied on the next loop iteration after creation. |
+| ATP-009.3 | `min_bytes` set; file smaller than threshold. | Criterion not satisfied until file reaches the threshold size. |
+| ATP-009.4 | `min_bytes` not set; file exists but is empty. | Criterion satisfied (existence only). |
+| ATP-009.5 | File never created; stage times out. | Timeout; file criterion was the blocker. |
+
+### ATP-010: STAGE_FAILED abort
+
+**References:** FR-011  
+**Priority:** P0  
+**Method:** Integration tests with a stub agent that emits `STAGE_FAILED`.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-010.1 | One agent emits `STAGE_FAILED`. | Stage returns `ok=False` immediately. |
+| ATP-010.2 | `STAGE_FAILED` body is included in the failure reason. | `StageRunResult.reason` contains agent name and body. |
+| ATP-010.3 | `execute()` raises on stage failure. | `WORKFLOW_ABORT` (interrupt) is emitted; finally block runs. |
+| ATP-010.4 | `WORKFLOW_ABORT` has `interrupt=True`. | Other agent waits wake immediately via interrupt bypass. |
+| ATP-010.5 | `summary.json` is written even on abort. | File exists; `ok=false` with the failure reason. |
+
+### ATP-011: Stage timeout
+
+**References:** FR-012  
+**Priority:** P0  
+**Method:** Integration tests with a stub agent that does not emit completion.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-011.1 | No completion events arrive within `timeout_seconds`. | Stage returns `ok=False, reason="timeout after {N}s"`. |
+| ATP-011.2 | Short `timeout_seconds` (e.g., 2 s) causes fast timeout. | Stage aborts within 5 s of the deadline. |
+| ATP-011.3 | Criteria partially satisfied (some events arrived) but incomplete at deadline. | Timeout still fires. |
+| ATP-011.4 | Stage runner uses ≤30 s timeout slices. | Runner remains responsive; deadline checked each slice. |
+
+### ATP-012: Multi-stage sequencing
+
+**References:** FR-009 (stage ordering implied), product overview  
+**Priority:** P1  
+**Method:** Integration test with two-stage workflow and stub agents.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-012.1 | Two-stage workflow; both succeed. | Stage 2 `STAGE_INSTRUCTION` is emitted only after stage 1 `STAGE_COMPLETE` is received. |
+| ATP-012.2 | Stage 1 fails; stage 2 does not start. | No `STAGE_INSTRUCTION` for stage 2 appears in bus history. |
+| ATP-012.3 | `stages/{id}/status.json` is written for each stage. | Files exist with correct `id`, `ok`, `reason`, `started_at`, `ended_at`. |
+
+### ATP-013: Artifact checking
+
+**References:** FR-014  
+**Priority:** P0  
+**Method:** Integration tests; control artifact file presence.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-013.1 | Required artifact present at correct path. | Run exits `0`; artifact listed as present in summary. |
+| ATP-013.2 | Required artifact absent. | `RuntimeError` raised; `WORKFLOW_ABORT` emitted; run exits `1`. |
+| ATP-013.3 | Optional artifact absent. | Run exits `0`; artifact listed as absent in summary. |
+| ATP-013.4 | `summary.json` artifacts list reflects correct presence. | Each artifact entry has `name`, `path`, `present`. |
+
+### ATP-014: Summary generation
+
+**References:** FR-015  
+**Priority:** P1  
+**Method:** Integration tests; inspect output files.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-014.1 | Successful run. | `summary.json` has `ok=true`, per-stage entries, artifact list. |
+| ATP-014.2 | Failed run (stage timeout). | `summary.json` has `ok=false` with the failure reason. |
+| ATP-014.3 | `summary.md` contains a human-readable stage table. | Stage IDs, ok/fail, and durations appear in Markdown. |
+| ATP-014.4 | Summary is written even when an exception is raised. | `summary.json` and `summary.md` exist after an aborted run. |
+| ATP-014.5 | Per-stage `started_at` and `ended_at` are timestamps. | Values are numeric (Unix timestamps). |
+
+### ATP-015: CLI `run` exit codes
+
+**References:** FR-016  
+**Priority:** P0  
+**Method:** CLI black-box tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-015.1 | Successful run. | Exit `0`; stdout contains `OK: run {run_id}`. |
+| ATP-015.2 | Workflow fails (e.g., stage failed). | Exit `1`; stderr contains `FAILED:` and the reason. |
+| ATP-015.3 | Invalid workflow path. | Exit `1`; error message references the path. |
+| ATP-015.4 | Missing required input. | Exit `1`; error message names the missing input. |
+
+### ATP-016: CLI `validate` command
+
+**References:** FR-017  
+**Priority:** P1  
+**Method:** CLI black-box tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-016.1 | Valid workflow. | Exit `0`; `OK: workflow={name} agents={N} stages={M}`. |
+| ATP-016.2 | Invalid workflow (schema error). | Exit `1`; `INVALID:` with error details. |
+| ATP-016.3 | No bus server started. | AgentBus is never invoked during validate. |
+| ATP-016.4 | No agents spawned. | No subprocesses other than the `runner validate` process itself. |
+
+### ATP-017: Dry-run mode
+
+**References:** FR-018  
+**Priority:** P1  
+**Method:** Integration tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-017.1 | `--dry-run` flag with valid workflow. | Exits `0`; `agents/{name}/bootstrap.md` files exist for each agent. |
+| ATP-017.2 | Bus socket does not exist after dry run. | `bus/bus.sock` is absent; bus server was never started. |
+| ATP-017.3 | No agent processes left running after dry run. | No orphan subprocess from the run. |
+| ATP-017.4 | `inputs.normalized.json` is written in dry run. | File exists with merged inputs. |
+| ATP-017.5 | Missing required input fails fast in dry run. | `WorkflowError` before any bootstrap rendering. |
+
+### ATP-018: Model policy enforcement
+
+**References:** FR-019  
+**Priority:** P0  
+**Method:** Integration tests with env-inspection stub agents.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-018.1 | Agent declared `review_only`. | `AGENTIC_AGENT_PERMISSION=review_only` in agent env. |
+| ATP-018.2 | Agent declared `code_suggestion_allowed`. | `AGENTIC_AGENT_PERMISSION=code_suggestion_allowed` in agent env. |
+| ATP-018.3 | Bootstrap prompt `{permission}` substitution. | `review_only` or `code_suggestion_allowed` appears in `bootstrap.md`. |
+
+## 7. Requirement traceability matrix
+
+| Requirement | ATP coverage |
+| --- | --- |
+| FR-001 | ATP-001 |
+| FR-002 | ATP-002 |
+| FR-003 | ATP-003 |
+| FR-004 | ATP-007 (bus start implied), ATP-010 (abort), ATP-014 (finally) |
+| FR-005 | ATP-004 |
+| FR-006 | ATP-005 |
+| FR-007 | ATP-006 |
+| FR-008 | ATP-007 |
+| FR-009 | ATP-008 |
+| FR-010 | ATP-009 |
+| FR-011 | ATP-010 |
+| FR-012 | ATP-011 |
+| FR-013 | ATP-010, ATP-013 |
+| FR-014 | ATP-013 |
+| FR-015 | ATP-014 |
+| FR-016 | ATP-015 |
+| FR-017 | ATP-016 |
+| FR-018 | ATP-017 |
+| FR-019 | ATP-018 |
+| FR-020 | ATP-006 |
+
+## 8. Suggested automation layers
+
+| Layer | Purpose | Example coverage |
+| --- | --- | --- |
+| Unit | Fast core logic without subprocesses | workflow parsing, input normalisation, bootstrap rendering, criterion evaluation |
+| Integration | Real bus + stub agents in temp dir | stage dispatch, AGENT_READY, STAGE_FAILED, timeout, artifact check |
+| CLI black-box | Installed `runner` command | exit codes, output format, dry-run, validate |
+| Negative | Fault injection | invalid YAML, missing inputs, crashed agents, missing artifacts |
+
+## 9. Open risks
+
+| Risk | Severity | Recommendation |
+| --- | --- | --- |
+| Stub agents must faithfully simulate the event loop; complex scenarios may require multi-step choreography. | S3 | Build a reusable stub agent library that can be scripted per test case. |
+| Stage timeout tests require real elapsed time, slowing the test suite. | S3 | Use very short `timeout_seconds` (2–3 s) in timeout-specific tests; isolate them from the main suite. |
+| Agent process group cleanup varies between OS versions. | S3 | Test shutdown (SIGTERM → SIGKILL) explicitly; verify no orphan processes remain after the run. |
+| Bootstrap prompt `{events_log}` path is currently not used by the runner itself (it is informational for agents). | S4 | Confirm the path is valid and document its purpose clearly. |

@@ -1,0 +1,284 @@
+# Functional requirements
+
+## Requirement status terms
+
+| Term | Meaning |
+| --- | --- |
+| MUST | Required for the first finished product. |
+| SHOULD | Strongly recommended unless implementation cost is disproportionate. |
+| MAY | Optional. |
+
+---
+
+## FR-001: Workflow YAML loading and schema validation
+
+The runner MUST load and validate workflow YAML against a versioned JSON schema.
+
+Acceptance criteria:
+
+1. A valid `workflow.yaml` is loaded without error.
+2. An invalid YAML (schema violation, missing required field, bad pattern) produces a `WorkflowError` with the field path and error message.
+3. Duplicate agent names produce a `WorkflowError`.
+4. Duplicate stage IDs produce a `WorkflowError`.
+5. A stage referencing an unknown agent name produces a `WorkflowError`.
+6. `runner validate` exits `0` for valid workflows and `1` for invalid workflows with a human-readable error.
+
+---
+
+## FR-002: Input normalisation
+
+The runner MUST merge supplied runtime inputs with declared defaults.
+
+Acceptance criteria:
+
+1. A supplied value overrides a declared default.
+2. A declared default is used when the input is absent from the supplied file.
+3. A required input with no value and no default produces a `WorkflowError` at run start.
+4. The merged result is written to `inputs.normalized.json`.
+5. Extra supplied keys (not declared in the workflow) are passed through without error.
+
+---
+
+## FR-003: Run directory creation and audit files
+
+The runner MUST create a structured run directory and persist audit files.
+
+Acceptance criteria:
+
+1. Subdirectories `inputs/`, `prompts/`, `bus/`, `agents/`, `stages/`, `artifacts/` are created within the run directory at run start.
+2. `workflow.yaml` is copied to the run directory.
+3. The supplied inputs file (if any) is copied to `inputs.yaml` in the run directory.
+4. `inputs.normalized.json` is written with the merged inputs.
+5. The run directory and any missing parents are created automatically.
+
+---
+
+## FR-004: AgentBus server lifecycle
+
+The runner MUST start and stop an `agent-bus` server for each run.
+
+Acceptance criteria:
+
+1. `agent-bus serve` is started with the run-scoped socket and storage paths.
+2. The runner polls for the socket to appear for up to 10 seconds; failure raises `BusUnavailable`.
+3. A `WORKFLOW_START` event is emitted after the server is ready.
+4. The server is stopped (SIGTERM → 5 s grace → SIGKILL) in the `finally` block regardless of run outcome.
+5. `bus/server.log` captures combined stdout/stderr from the `agent-bus serve` process.
+
+---
+
+## FR-005: Bootstrap prompt rendering
+
+The runner MUST render a personalised bootstrap prompt for each agent.
+
+Acceptance criteria:
+
+1. The standard template (`prompts/agent-bootstrap.md`) is loaded from the package at render time.
+2. All 8 substitutions are performed: `{agent_name}`, `{agent_role}`, `{workflow_name}`, `{run_id}`, `{scope}`, `{bus_socket}`, `{events_log}`, `{permission}`.
+3. If `bootstrap_prompt_file` is set, the file is resolved relative to `workflow.yaml` and appended after a `---` separator.
+4. The rendered prompt is written to `agents/{name}/bootstrap.md` before the agent is spawned.
+
+---
+
+## FR-006: Agent process spawning and bootstrap delivery
+
+The runner MUST spawn each declared agent as a subprocess and deliver the bootstrap prompt via stdin.
+
+Acceptance criteria:
+
+1. Each agent subprocess is started using the declared `command` or the default (`/opt/agentic/llm-agent.sh`).
+2. The bootstrap prompt is written to stdin and stdin is closed before the agent runs.
+3. Agent stdout and stderr are redirected to `agents/{name}/stdout.log` and `agents/{name}/stderr.log`.
+4. The agent PID is written to `agents/{name}/pid`.
+5. Each agent is started with `start_new_session=True` so SIGTERM reaches the full process group on shutdown.
+6. Model environment variables (`COPILOT_MODEL`, `COPILOT_PROVIDER_BASE_URL`, `COPILOT_OFFLINE`, `COPILOT_PROVIDER_API_KEY`) are set according to the `model` spec.
+7. Runner environment variables (`AGENTIC_SCOPE`, `AGENTIC_BUS_SOCKET`, `AGENTIC_RUN_ID`, `AGENTIC_RUN_DIR`, `AGENTIC_AGENT_NAME`, `AGENTIC_AGENT_PERMISSION`) are set for every agent.
+8. Per-agent `env` overrides are applied on top of the inherited host environment.
+
+---
+
+## FR-007: AGENT_READY collection
+
+The runner MUST wait for every declared agent to emit `AGENT_READY` before dispatching the first stage.
+
+Acceptance criteria:
+
+1. The runner blocks on `bus.wait(types=["AGENT_READY"])` in a loop until every declared agent name appears as a source.
+2. Deadline is `defaults.agent_ready_timeout_seconds` (default 60 s).
+3. A `TimeoutError` is raised with the names of the missing agents if the deadline passes.
+4. Agent liveness is checked on each timeout slice; if a process has exited, a `RuntimeError` is raised immediately with the agent names.
+
+---
+
+## FR-008: Stage instruction dispatch
+
+The runner MUST emit per-stage instructions to each participating agent.
+
+Acceptance criteria:
+
+1. A `STAGE_START` broadcast is emitted at the beginning of each stage with `stage_id` and `agents` in metadata.
+2. A directed `STAGE_INSTRUCTION` event is emitted to each participating agent with the rendered instruction as the `body`.
+3. Instruction `metadata` includes `stage_id`, `run_dir`, `outputs_dir`, and `inputs`.
+4. If an `instructions` entry exists for an agent, the file is resolved relative to `workflow.yaml` and its content used as the body.
+5. If no `instructions` entry exists for an agent, a default instruction is generated from the stage description.
+6. Rendered instruction text is written to `stages/{id}/instructions/{agent}.md` for audit.
+
+---
+
+## FR-009: Event completion criteria evaluation
+
+The runner MUST evaluate per-stage event completion criteria.
+
+Acceptance criteria:
+
+1. If `completion.events` is empty, the default criterion is: all participating agents must emit `STAGE_COMPLETE`.
+2. A source-list criterion (`source: [a, b]`) is satisfied when every named agent has emitted the required event type.
+3. A single-source criterion (`source: "a"`) is satisfied when that agent has emitted the required event type at least once.
+4. A count criterion (`count: N`, no source) is satisfied when N events of the required type have arrived from any source.
+5. An event with no `source` criterion and no `count` defaults to `count: 1`.
+6. All declared event criteria must be satisfied simultaneously before the stage advances.
+7. Events are filtered to the current stage: events with `metadata.stage_id` not matching the current stage ID are ignored; events without `metadata.stage_id` are accepted permissively.
+
+---
+
+## FR-010: File completion criteria evaluation
+
+The runner MUST evaluate per-stage file completion criteria.
+
+Acceptance criteria:
+
+1. A file criterion is satisfied when the file at `{run_dir}/{path}` exists and has size ≥ `min_bytes` (default 0 — existence only).
+2. File criteria are checked on every iteration of the stage deadline loop (not only on event arrival).
+3. All declared file criteria must be satisfied simultaneously (along with all event criteria) before the stage advances.
+
+---
+
+## FR-011: STAGE_FAILED abort
+
+The runner MUST abort the run immediately when any agent reports stage failure.
+
+Acceptance criteria:
+
+1. A `STAGE_FAILED` event from any source that matches the current stage causes `StageRunResult(ok=False)`.
+2. The failure reason includes the agent name and the event body.
+3. The stage runner returns immediately without processing further events.
+4. The `execute()` function raises `RuntimeError`, which triggers `WORKFLOW_ABORT` (interrupt) and the finally cleanup block.
+
+---
+
+## FR-012: Stage timeout enforcement
+
+The runner MUST enforce a per-stage timeout.
+
+Acceptance criteria:
+
+1. Each stage has a deadline of `stage.timeout_seconds` from the moment `STAGE_START` is emitted.
+2. When the deadline passes, `StageRunResult(ok=False, reason="timeout after {N}s")` is returned.
+3. The stage runner uses 30-second timeout slices on `bus.wait()` to remain responsive within the deadline.
+4. Stage timeout is independent of `defaults.agent_ready_timeout_seconds`.
+
+---
+
+## FR-013: WORKFLOW_COMPLETE and WORKFLOW_ABORT events
+
+The runner MUST emit lifecycle events for run completion and abort.
+
+Acceptance criteria:
+
+1. `WORKFLOW_COMPLETE` is emitted after all stages succeed and all required artifacts are present.
+2. `WORKFLOW_ABORT` is emitted with `interrupt=True` when the run fails for any reason.
+3. Both events include `run_id` in metadata.
+4. Interrupt on `WORKFLOW_ABORT` wakes all blocked agent waits.
+
+---
+
+## FR-014: Artifact presence check
+
+The runner MUST check declared artifacts at the end of a successful run.
+
+Acceptance criteria:
+
+1. For each artifact with `required: true`, the file at `{run_dir}/{path}` must exist.
+2. A missing required artifact raises `RuntimeError` and aborts the run.
+3. Optional artifacts (`required: false`) are recorded in the summary as present or absent without failing the run.
+
+---
+
+## FR-015: Summary generation
+
+The runner MUST write a run summary after every execution.
+
+Acceptance criteria:
+
+1. `summary.json` is written with: `run_id`, `ok`, `reason`, per-stage `id`/`ok`/`reason`/`started_at`/`ended_at`, and artifact `name`/`path`/`present`.
+2. `summary.md` is written with a human-readable per-stage table and artifact checklist.
+3. Both files are written in the `finally` block regardless of run outcome.
+
+---
+
+## FR-016: CLI `run` command
+
+The runner MUST expose a `runner run` CLI command.
+
+Acceptance criteria:
+
+1. Accepts `WORKFLOW_PATH` as a positional argument.
+2. Accepts `--input`/`-i` for the inputs YAML path.
+3. Accepts `--run-dir`/`-r` for the run directory (default `./run`).
+4. Accepts `--dry-run` flag.
+5. Accepts `--log-level` option.
+6. Exits `0` and prints `OK: run {run_id}` on success.
+7. Exits `1` and prints the failure reason to stderr on failure.
+
+---
+
+## FR-017: CLI `validate` command
+
+The runner MUST expose a `runner validate` CLI command.
+
+Acceptance criteria:
+
+1. Accepts `WORKFLOW_PATH` as a positional argument.
+2. Exits `0` and prints `OK: workflow={name} agents={N} stages={M}` for a valid workflow.
+3. Exits `1` and prints the validation error for an invalid workflow.
+4. Does not start any subprocesses or write any run output.
+
+---
+
+## FR-018: Dry-run mode
+
+The runner MUST support a dry-run mode.
+
+Acceptance criteria:
+
+1. In dry-run mode, the workflow is loaded, inputs are normalised, and bootstrap prompts are rendered to disk.
+2. The bus server is not started.
+3. Agent subprocesses are not spawned.
+4. The dry run exits with `RunResult(ok=True, reason="dry-run")`.
+5. Rendered bootstrap prompts are inspectable at `agents/{name}/bootstrap.md` in the run directory.
+
+---
+
+## FR-019: Model policy enforcement
+
+The runner MUST enforce the agent permission model.
+
+Acceptance criteria:
+
+1. Each agent's `AGENTIC_AGENT_PERMISSION` environment variable is set to the declared `permission` value.
+2. `{permission}` in the bootstrap template is replaced with the declared value.
+3. The runner itself never interprets agent output as code patches or file edits.
+4. Agents declared `review_only` receive `AGENTIC_AGENT_PERMISSION=review_only`.
+5. Agents declared `code_suggestion_allowed` receive `AGENTIC_AGENT_PERMISSION=code_suggestion_allowed`.
+
+---
+
+## FR-020: Agent liveness check during startup
+
+The runner MUST detect agent process crashes during the AGENT_READY wait.
+
+Acceptance criteria:
+
+1. During the `AGENT_READY` collection loop, agent liveness is checked on each timeout-slice iteration.
+2. If any agent process has exited before emitting `AGENT_READY`, a `RuntimeError` is raised with the names of the dead agents.
+3. The error message is distinct from the `TimeoutError` raised when agents are alive but slow.

@@ -1,0 +1,96 @@
+# Agentic Workflow Runner — quickstart
+
+Use this page to install the runner, validate a workflow, and execute your first run.
+
+## Requirements
+
+| Requirement | Notes |
+| --- | --- |
+| Python 3.12 or later | The runner targets Python 3.12+. |
+| `agent-bus` CLI on `PATH` | The runner starts and stops an `agent-bus` server as a subprocess. Install from the [AgentBus](https://github.com/ciena/agentbusmcp) package. |
+| A `workflow.yaml` | See [Workflow reference](workflow-reference.md). |
+| Agent subprocess | An executable that follows the [Agent guide](agent-guide.md) event loop. The default is `/opt/agentic/llm-agent.sh`; override per-agent via `command`. |
+
+## Install the runner
+
+From a source checkout:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .
+```
+
+Confirm the CLI is available:
+
+```bash
+runner --help
+```
+
+## Validate a workflow
+
+Check a workflow YAML against the schema before running it:
+
+```bash
+runner validate /path/to/workflow.yaml
+```
+
+Exit `0` prints:
+
+```text
+OK: workflow=my-workflow agents=3 stages=2
+```
+
+Exit `1` prints a validation error with enough context to fix it.
+
+## Execute a run
+
+```bash
+runner run /path/to/workflow.yaml \
+  --input /path/to/inputs.yaml \
+  --run-dir /path/to/run
+```
+
+The runner:
+
+1. Validates the workflow and normalises inputs.
+2. Creates the run directory tree.
+3. Starts an `agent-bus` server scoped to this run.
+4. Spawns all declared agent processes and delivers a bootstrap prompt to each via stdin.
+5. Waits for every agent to emit `AGENT_READY`.
+6. Drives stages in declaration order.
+7. Checks artifacts, emits `WORKFLOW_COMPLETE`, and writes a summary.
+
+## Inspect the results
+
+After a run finishes:
+
+```bash
+# Human-readable summary with per-stage durations and artifact checklist
+cat /path/to/run/summary.md
+
+# Machine-readable summary
+cat /path/to/run/summary.json
+
+# Per-stage outcome
+cat /path/to/run/stages/<stage-id>/status.json
+
+# Agent transcript
+cat /path/to/run/agents/<agent-name>/stdout.log
+cat /path/to/run/agents/<agent-name>/stderr.log
+
+# Bus event history
+cat /path/to/run/bus/server.log
+```
+
+See [Run directory layout](run-directory.md) for the full tree.
+
+## Try a dry run
+
+Dry-run mode validates, renders bootstrap prompts, and logs what would happen — without starting the bus or agents:
+
+```bash
+runner run /path/to/workflow.yaml --dry-run --run-dir /path/to/run
+```
+
+Use this to verify inputs, agent command resolution, and prompt rendering before a real execution.
