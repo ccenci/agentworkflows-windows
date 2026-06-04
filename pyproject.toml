@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling>=1.26.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentic-runner"
+version = "0.1.0"
+description = "Generic agentic workflow runner."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+dependencies = [
+    "PyYAML>=6.0",
+    "jsonschema>=4.21",
+    "typer>=0.12",
+    "agent-bus>=0.1.0",
+]
+
+[project.scripts]
+runner = "runner.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0,<9.0.0",
+    "pytest-asyncio>=0.25.0,<1.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["runner"]
+artifacts = ["runner/schemas/*.json", "runner/prompts/*.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

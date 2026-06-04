@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentic.ciena.com/schemas/workflow-v1.json",
+  "title": "Agentic Workflow",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "agents", "stages"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "agentic.ciena.com/v1"
+    },
+    "kind": {
+      "const": "Workflow"
+    },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "description": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$" },
+          "description": { "type": "string" },
+          "required": { "type": "boolean", "default": false },
+          "default": {}
+        }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/agent" }
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/stage" }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/artifact" }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stage_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "agent_ready_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "shutdown_grace_seconds": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "$defs": {
+    "agent": {
+      "type": "object",
+      "required": ["name", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "role": { "type": "string" },
+        "description": { "type": "string" },
+        "permission": {
+          "type": "string",
+          "enum": ["review_only", "code_suggestion_allowed"],
+          "default": "review_only"
+        },
+        "model": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "type": "string" },
+            "provider_base_url": { "type": "string" },
+            "offline": { "type": "boolean", "default": true },
+            "api_key_env": { "type": "string", "default": "COPILOT_PROVIDER_API_KEY" }
+          }
+        },
+        "command": {
+          "description": "Override the default Copilot CLI command for this agent.",
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "bootstrap_prompt_file": {
+          "type": "string",
+          "description": "Path (relative to workflow.yaml) to an extra bootstrap prompt appended after the standard one."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "stage": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]*$",
+          "maxLength": 64
+        },
+        "description": { "type": "string" },
+        "agents": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string" },
+          "uniqueItems": true
+        },
+        "instructions": {
+          "description": "Mapping of agent name -> prompt template file (relative to workflow.yaml).",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "completion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/eventCriterion" }
+            },
+            "files": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/fileCriterion" }
+            }
+          }
+        }
+      }
+    },
+    "eventCriterion": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string" },
+        "source": {
+          "description": "Agent name(s) that must emit this event. Omit for any source.",
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true }
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Required event count when source is unspecified."
+        }
+      }
+    },
+    "fileCriterion": {
+      "type": "object",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path relative to the run directory."
+        },
+        "min_bytes": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "artifact": {
+      "type": "object",
+      "required": ["name", "path"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "path": {
+          "type": "string",
+          "description": "Path relative to the run directory."
+        },
+        "description": { "type": "string" },
+        "required": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}
