@@ -89,7 +89,7 @@
           "properties": {
             "name": { "type": "string" },
             "provider_base_url": { "type": "string" },
-            "offline": { "type": "boolean", "default": true },
+            "offline": { "type": "boolean", "default": false },
             "api_key_env": { "type": "string", "default": "COPILOT_PROVIDER_API_KEY" }
           }
         },

@@ -1,0 +1,19 @@
+# Runtime inputs for the code-update workflow.
+# Copy this file, fill in the values, and pass it with:
+#   runner run workflows/code-update/workflow.yaml --input inputs.yaml
+
+# Required: describe the change the customer wants.
+# Be specific: what behaviour changes, what problem it solves,
+# any known constraints or non-goals.
+change_request: |
+  <describe the change here>
+
+# Optional: comma-separated hints for which files are likely affected.
+# Leave blank if unknown; agents will determine scope from the change request.
+scope_hint: ""
+
+# Optional: when true, a human joins the bus (identity `human`) to answer
+# questions and approve documents at each review gate. Agents block on the
+# human's APPROVE/REJECT before closing a gated stage. Default false.
+interactive: false
+

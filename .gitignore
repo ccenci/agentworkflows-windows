@@ -4,3 +4,9 @@ __pycache__/
 dist/
 .venv/
 .pytest_cache/
+
+# Local secrets — never commit
+.copilot_provider_api_key
+*.key
+.env
+

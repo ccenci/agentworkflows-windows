@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -20,6 +22,25 @@ from .workflow import Workflow, load_workflow, normalize_inputs
 
 
 LOG = logging.getLogger(__name__)
+
+
+def _as_bool(v: Any) -> bool:
+    """Strictly parse a value as a boolean (never treats 'false' as truthy)."""
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return v != 0
+    if isinstance(v, str):
+        return v.strip().lower() in {"true", "1", "yes", "on"}
+    return False
+
+
+@dataclass
+class RunControl:
+    workflow_done: threading.Event
+    abort_requested: threading.Event
+    outcome: dict = field(default_factory=dict)
+    fatal_reason: str | None = None
 
 
 @dataclass
@@ -68,9 +89,15 @@ def execute(
     inputs_path: Path | None,
     run_dir: Path,
     dry_run: bool = False,
+    interactive: bool = False,
 ) -> RunResult:
     workflow = load_workflow(workflow_path)
     inputs = normalize_inputs(workflow, _load_inputs_file(inputs_path))
+
+    # Resolve interactive mode: CLI flag OR workflow input (strict parse).
+    input_interactive = _as_bool(inputs.get("interactive", False))
+    interactive_enabled = interactive or input_interactive
+    inputs["interactive"] = interactive_enabled  # agent-visible resolved value
 
     run_dir = run_dir.resolve()
     _ensure_run_dir(run_dir)
@@ -93,27 +120,19 @@ def execute(
     bus = BusClient(scope=scope, socket_path=bus_socket)
     agent_mgr = AgentManager(run_dir=run_dir)
     result = RunResult(ok=False, run_id=run_id, reason="not started")
+    control = RunControl(
+        workflow_done=threading.Event(),
+        abort_requested=threading.Event(),
+    )
 
     stage_order = _stage_order(workflow)
     stage_by_id = {s.id: s for s in workflow.stages}
-    cursor_after = 0
 
-    try:
-        if dry_run:
-            LOG.info("[dry-run] resolved workflow=%s scope=%s run_dir=%s", workflow.name, scope, run_dir)
-            agent_mgr.start_all(
-                workflow=workflow,
-                run_id=run_id,
-                scope=scope,
-                bus_socket=bus_socket,
-                events_log=events_log,
-                dry_run=True,
-            )
-            result.ok = True
-            result.reason = "dry-run"
-            return result
-
-        bus.start_server(log_path=run_dir / "bus" / "server.log", storage_dir=bus_storage)
+    def _orchestrate() -> None:
+        """Orchestration pipeline. Modifies result in place. Raises on failure."""
+        nonlocal result
+        cursor_after = 0
+        wait_slice = 1.0 if interactive_enabled else 30.0
 
         ev = bus.emit(
             "WORKFLOW_START",
@@ -123,6 +142,10 @@ def execute(
         )
         cursor_after = ev.seq
 
+        if interactive_enabled:
+            ev = bus.emit("JOINING", source="human", body="Human participant joined.")
+            cursor_after = max(cursor_after, ev.seq)
+
         agent_mgr.start_all(
             workflow=workflow,
             run_id=run_id,
@@ -131,18 +154,21 @@ def execute(
             events_log=events_log,
         )
 
-        # Wait for AGENT_READY from every agent.
+        # Wait for AGENT_READY from every declared agent (human is not declared).
         ready_deadline = time.monotonic() + max(workflow.defaults.agent_ready_timeout_seconds, 1)
         ready: set[str] = set()
         expected = {a.name for a in workflow.agents}
         while ready != expected:
+            if control.abort_requested.is_set():
+                raise RuntimeError("human aborted the run")
             remaining = ready_deadline - time.monotonic()
             if remaining <= 0:
                 missing = expected - ready
                 raise TimeoutError(f"agents did not report ready: {sorted(missing)}")
-            event = bus.wait(types=["AGENT_READY"], after=cursor_after, timeout=min(remaining, 30.0))
+            event = bus.wait(types=["AGENT_READY"], after=cursor_after, timeout=min(remaining, wait_slice))
+            if control.abort_requested.is_set():
+                raise RuntimeError("human aborted the run")
             if event is None:
-                # Liveness check on agents.
                 dead = agent_mgr.liveness_failures()
                 if dead:
                     raise RuntimeError(f"agents exited before ready: {dead}")
@@ -161,6 +187,8 @@ def execute(
                 stage=stage,
                 inputs=inputs,
                 cursor_after=cursor_after,
+                wait_slice_seconds=wait_slice,
+                control=control,
             )
             ended_at = time.time()
             stage_outcome = StageOutcome(
@@ -202,9 +230,64 @@ def execute(
             body=f"Workflow {workflow.name} complete.",
             metadata={"run_id": run_id},
         )
-        cursor_after = ev.seq
+        cursor_after = max(cursor_after, ev.seq)
         result.ok = True
         result.reason = "ok"
+
+    def _worker_main() -> None:
+        try:
+            _orchestrate()
+        except BaseException as exc:  # noqa: BLE001 — recorded; re-raised on main thread
+            # If abort was triggered by a poller-detected bus failure, label it from fatal_reason.
+            if control.abort_requested.is_set() and control.fatal_reason:
+                control.outcome["error"] = RuntimeError(control.fatal_reason)
+            else:
+                control.outcome["error"] = exc
+        finally:
+            control.workflow_done.set()
+
+    try:
+        session: Any = None
+        if dry_run:
+            LOG.info("[dry-run] resolved workflow=%s scope=%s run_dir=%s", workflow.name, scope, run_dir)
+            agent_mgr.start_all(
+                workflow=workflow,
+                run_id=run_id,
+                scope=scope,
+                bus_socket=bus_socket,
+                events_log=events_log,
+                dry_run=True,
+            )
+            result.ok = True
+            result.reason = "dry-run"
+            return result
+
+        # TTY pre-check: interactive mode requires a real terminal.
+        if interactive_enabled and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            result.reason = "interactive mode requires a TTY on stdin and stdout"
+            return result
+
+        bus.start_server(log_path=run_dir / "bus" / "server.log", storage_dir=bus_storage)
+
+        if not interactive_enabled:
+            _orchestrate()
+        else:
+            from .interactive import InteractiveSession
+            session = InteractiveSession(
+                bus=bus,
+                control=control,
+                run_id=run_id,
+                known_agents=[a.name for a in workflow.agents],
+            )
+            session.start()
+            worker = threading.Thread(target=_worker_main, daemon=False, name="orchestration")
+            worker.start()
+            session.run()           # main-thread REPL; returns on workflow_done or quit
+            session.stop()          # join poller before server teardown
+            worker.join()           # wait for orchestration to finish (≤1 s abort latency)
+            if "error" in control.outcome:
+                raise control.outcome["error"]
+
         return result
 
     except Exception as exc:
@@ -225,6 +308,11 @@ def execute(
 
     finally:
         agent_mgr.shutdown(grace_seconds=workflow.defaults.shutdown_grace_seconds)
+        if session is not None:
+            try:
+                session.render_final(result.reason)
+            except Exception:
+                LOG.debug("render_final failed", exc_info=True)
         bus.stop_server()
         _write_summaries(run_dir, workflow, result)
 

@@ -91,6 +91,8 @@ class StageRunner:
         stage: StageSpec,
         inputs: dict[str, Any],
         cursor_after: int,
+        wait_slice_seconds: float = 30.0,
+        control: Any = None,
     ) -> tuple[StageRunResult, int]:
         LOG.info("stage %s: starting", stage.id)
         outputs_dir = self.run_dir / "stages" / stage.id / "outputs"
@@ -140,6 +142,9 @@ class StageRunner:
         events_seen: list[dict[str, Any]] = []
 
         while True:
+            if control is not None and control.abort_requested.is_set():
+                return StageRunResult(ok=False, reason="aborted by human"), cursor_after
+
             if all(s.satisfied for s in event_states) and self._files_satisfied(stage):
                 LOG.info("stage %s: all criteria satisfied", stage.id)
                 ev = self.bus.emit(
@@ -162,9 +167,11 @@ class StageRunner:
                     cursor_after,
                 )
 
-            event = self.bus.wait(after=cursor_after, timeout=min(remaining, 30.0))
+            event = self.bus.wait(after=cursor_after, timeout=min(remaining, wait_slice_seconds))
             if event is None:
                 continue
+            if control is not None and control.abort_requested.is_set():
+                return StageRunResult(ok=False, reason="aborted by human"), cursor_after
             cursor_after = max(cursor_after, event.seq)
             events_seen.append(self._event_to_record(event))
 

@@ -71,3 +71,21 @@ If the agent model is unreachable:
 1. Check that `COPILOT_PROVIDER_BASE_URL` (or the custom `api_key_env` variable) is set in the environment where `runner` is invoked.
 2. Check `agents/{name}/stderr.log` for authentication or network errors.
 3. If `model.offline: true`, verify the model endpoint is accessible locally.
+
+## Interactive mode
+
+### "interactive mode requires a TTY on stdin and stdout"
+
+`--interactive` (or `interactive: true` in the inputs) needs a real terminal for
+keyboard input. The run aborts with this message when stdin or stdout is not a
+TTY — for example when output is piped, redirected to a file, or run under CI.
+Run in an interactive terminal, or drop interactive mode (omit `--interactive`
+and leave `interactive` unset/false) for unattended runs.
+
+### A reply or compose message was not sent
+
+If the bus is briefly unavailable when you send a `reply`, the UI keeps your
+draft and reports that the message remains pending. Run `reply N` again for the
+same item and type `:use` at the body prompt to reuse the saved draft. For
+`compose`, unknown recipient names are rejected before anything is sent; correct
+the names (or use `*` to broadcast) and retry.

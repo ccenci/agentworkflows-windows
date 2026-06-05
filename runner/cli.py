@@ -26,6 +26,9 @@ def run(
         Path, typer.Option("--run-dir", "-r", help="Run directory (created if missing).")
     ] = Path("./run"),
     dry_run: Annotated[bool, typer.Option("--dry-run", help="Validate and render, don't execute.")] = False,
+    interactive: Annotated[
+        bool, typer.Option("--interactive", help="Join the bus as 'human' and open the interactive mail-reader UI.")
+    ] = False,
     log_level: Annotated[str, typer.Option("--log-level", help="Log verbosity.")] = "info",
 ) -> None:
     """Execute a workflow."""
@@ -38,6 +41,7 @@ def run(
         inputs_path=input,
         run_dir=run_dir,
         dry_run=dry_run,
+        interactive=interactive,
     )
     if result.ok:
         typer.echo(f"OK: run {result.run_id}")

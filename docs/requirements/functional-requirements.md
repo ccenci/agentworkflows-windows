@@ -91,7 +91,11 @@ Acceptance criteria:
 3. Agent stdout and stderr are redirected to `agents/{name}/stdout.log` and `agents/{name}/stderr.log`.
 4. The agent PID is written to `agents/{name}/pid`.
 5. Each agent is started with `start_new_session=True` so SIGTERM reaches the full process group on shutdown.
-6. Model environment variables (`COPILOT_MODEL`, `COPILOT_PROVIDER_BASE_URL`, `COPILOT_OFFLINE`, `COPILOT_PROVIDER_API_KEY`) are set according to the `model` spec.
+6. Model environment variables are set according to the `model` spec:
+   - `COPILOT_MODEL` is always set to `model.name`.
+   - `COPILOT_PROVIDER_BASE_URL` is set only when `model.provider_base_url` is present; it is not set otherwise (allows the Copilot CLI to use its default provider).
+   - `COPILOT_OFFLINE=true` is set only when `model.offline` is explicitly `true`; the default is `false` (not set).
+   - `COPILOT_PROVIDER_API_KEY` is only explicitly set when `model.api_key_env` names a variable other than `COPILOT_PROVIDER_API_KEY`; otherwise the agent inherits the value from the runner's host environment via `os.environ.copy()`.
 7. Runner environment variables (`AGENTIC_SCOPE`, `AGENTIC_BUS_SOCKET`, `AGENTIC_RUN_ID`, `AGENTIC_RUN_DIR`, `AGENTIC_AGENT_NAME`, `AGENTIC_AGENT_PERMISSION`) are set for every agent.
 8. Per-agent `env` overrides are applied on top of the inherited host environment.
 

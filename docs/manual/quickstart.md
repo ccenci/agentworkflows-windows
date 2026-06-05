@@ -94,3 +94,21 @@ runner run /path/to/workflow.yaml --dry-run --run-dir /path/to/run
 ```
 
 Use this to verify inputs, agent command resolution, and prompt rendering before a real execution.
+
+## Join a run interactively
+
+Add `--interactive` to `runner run` to join the bus as the participant `human`
+and open a mail-reader-style UI. You can watch bus events live, answer agent
+`QUESTION` and `REVIEW_REQUEST` messages from an inbox, and compose your own
+messages — while the workflow keeps running:
+
+```bash
+runner run /path/to/workflow.yaml --input /path/to/inputs.yaml --interactive
+```
+
+Interactive mode can also be turned on from the inputs file with
+`interactive: true`; either source enables it. It requires a real terminal — if
+stdin or stdout is not a TTY, the run aborts with `interactive mode requires a
+TTY on stdin and stdout`. Type `help` at the prompt for the command list. See
+[CLI reference — Interactive mode](cli-reference.md#interactive-mode) for the
+full command set.

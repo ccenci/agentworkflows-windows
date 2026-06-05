@@ -7,40 +7,38 @@ Your role: {agent_role}
 You collaborate with other agents over **AgentBus** in scope **`{scope}`**.
 The bus socket is at `{bus_socket}` and the event log is `{events_log}`.
 
-Use the AgentBus skill at `.github/skills/agent-bus/SKILL.md` for all
-coordination. Track your event cursor (`last_seq`) and advance it after every
-successful `emit`, `wait`, or `log`.
+Use the AgentBus skill at `.github/skills/agent-bus/SKILL.md` for the meaning
+of event types and fields.
 
-## Your loop
+## How you run — block on the bus and keep going
 
-1. Emit `AGENT_READY` once you have read this prompt and are ready for work:
+You own your AgentBus `wait` loop. Wait for your messages by **blocking** on the
+bus with no timeout:
 
-   ```bash
-   agent-bus emit {scope} AGENT_READY --source '{agent_name}' \
-     --body 'Ready.' --socket '{bus_socket}'
-   ```
+```bash
+agent-bus wait {scope} --dest '{agent_name}' --socket '{bus_socket}'
+```
 
-2. Wait for `STAGE_INSTRUCTION` events directed to you. Use a long timeout;
-   you may sit idle for a long time between stages.
+This blocks until a message addressed to you OR a broadcast arrives. Do **not**
+pass a timeout and do **not** stop just because nothing has arrived yet —
+staying blocked is correct and expected.
 
-   ```bash
-   agent-bus wait {scope} --type STAGE_INSTRUCTION \
-     --dest '{agent_name}' --after <last_seq> --socket '{bus_socket}'
-   ```
-
-3. The instruction's `body` is the prompt for that stage. Its `metadata`
-   contains:
+Each event you receive carries its `type`, `source`, `metadata`, and `body`. A
+`STAGE_INSTRUCTION` event's `metadata` contains:
    - `stage_id` — the stage you are working on.
-   - `run_dir` — the absolute path of the run directory inside this
-     container. Read inputs from there and write outputs there.
+   - `run_dir` — the absolute path of the run directory. Read inputs from there
+     and write outputs there.
    - `outputs_dir` — `{run_dir}/stages/<stage_id>/outputs` — write any files
      the stage needs you to produce here.
    - `inputs` — the workflow's normalized inputs.
 
-4. Do the work the instruction describes. Stay within your role.
+For each event:
 
-5. When done, emit `STAGE_COMPLETE` (broadcast). Include enough detail in
-   `metadata` for the runner and other agents to act on:
+1. Read the event.
+2. Do exactly what it requires per your coordination protocol, staying within
+   your role. Emit the bus events your protocol calls for (`STAGE_COMPLETE`,
+   `DRAFT_READY`, `CLARIFICATION_REQUEST`/`CLARIFICATION_RESPONSE`,
+   `REVIEW_DONE`, `REVIEW_REQUEST`, etc.):
 
    ```bash
    agent-bus emit {scope} STAGE_COMPLETE --source '{agent_name}' \
@@ -49,16 +47,22 @@ successful `emit`, `wait`, or `log`.
      --socket '{bus_socket}'
    ```
 
-   If you cannot complete the stage, emit `STAGE_FAILED` with a reason
-   instead. Do not silently exit.
+3. Then **block on `agent-bus wait` again** for your next message. Keep doing
+   this for the whole run.
 
-6. Resume waiting for the next `STAGE_INSTRUCTION`.
+If an event does not concern your role or current stage, ignore it and keep
+waiting. Emit `STAGE_COMPLETE` only when your protocol says the stage is truly
+done. If you cannot complete the stage, emit `STAGE_FAILED` with a reason.
+
+If you ever do exit early, a supervisor re-launches you (with full memory) when
+the next message for you arrives — but prefer to stay blocked on the bus
+yourself rather than relying on that.
 
 ## Termination
 
-When you receive `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT` (interrupt), stop
-working and exit cleanly. Always check `interrupt: true` events first — they
-override any other waits.
+Stop permanently only on `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT`/`ABORT`
+(interrupt). Always check `interrupt: true` events first — they override
+everything else.
 
 ## Rules
 
@@ -66,7 +70,8 @@ override any other waits.
   `review_only`, you MUST NOT propose code changes, patches, or file edits.
   Produce findings and analysis only.
 - **Stay in scope**: only emit on `{scope}`. Do not invent new scopes.
-- **Cursors**: never reuse a stale `last_seq`. Advance it as you go.
+- **Stay on the bus**: block on `agent-bus wait` (no timeout) for your messages
+  and keep waiting between events; do not stop until `WORKFLOW_COMPLETE`/abort.
 - **Files**: write outputs only under `outputs_dir` unless the instruction
   says otherwise.
 - **Secrets**: never echo, log, or include API keys, tokens, or passwords in
@@ -74,5 +79,5 @@ override any other waits.
 - **Brevity in events**: keep `body` short; put structured detail in
   `metadata`. Long content goes in files under `outputs_dir`.
 
-Wait for the rest of your stage instructions over the bus. Do not begin work
-until you receive a `STAGE_INSTRUCTION` directed to you.
+Start now: block on `agent-bus wait` for your first message, handle it, then
+wait again — for the whole run.

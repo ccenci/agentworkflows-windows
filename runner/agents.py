@@ -23,7 +23,7 @@ from .workflow import AgentSpec, Workflow
 LOG = logging.getLogger(__name__)
 
 
-DEFAULT_COPILOT_COMMAND = ["/opt/agentic/llm-agent.sh"]
+DEFAULT_COPILOT_COMMAND = [str(Path(__file__).resolve().parent.parent / "scripts" / "llm-agent.sh")]
 
 
 @dataclass

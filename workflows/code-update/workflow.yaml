@@ -1,0 +1,222 @@
+apiVersion: agentic.ciena.com/v1
+kind: Workflow
+metadata:
+  name: code-update
+  description: >
+    Drives a gated SDLC change through requirements → design + testplan →
+    implementation + testing → documentation.  All agents collaborate over
+    AgentBus with structured review rounds before each stage closes.
+  version: "0.1.0"
+
+inputs:
+  - name: change_request
+    description: >
+      Human-readable description of the change the customer wants.
+      Be as specific as possible: what behaviour should change, what problem
+      it solves, and any known constraints.
+    required: true
+  - name: scope_hint
+    description: >
+      Optional comma-separated list of files or directories most likely
+      affected (e.g. "runner/stages.py, docs/designs/arch-overview.md").
+      Helps agents focus; agents may expand scope if needed.
+    required: false
+    default: ""
+  - name: interactive
+    description: >
+      When true, a human participant joins the bus with the identity `human`
+      to answer questions and approve documents at each review gate. Agents
+      block (indefinitely) on the human's APPROVE/REJECT before closing a
+      gated stage. When false, stages close on the team's agreement alone.
+    required: false
+    default: false
+
+agents:
+  - name: product-owner
+    role: "Product owner: translates customer requests into precise, testable requirements"
+    description: >
+      Owns docs/requirements/. Updates functional-requirements.md and
+      product-overview.md. Coordinates the requirements stage: waits for
+      architect and tester review, addresses all CLARIFICATION_REQUEST events,
+      then closes the stage.
+    permission: review_only
+    model:
+      name: gpt-5.4
+    bootstrap_prompt_file: prompts/product-owner-bootstrap.md
+
+  - name: architect
+    role: "Architect: owns the design and ensures requirements are implementable"
+    description: >
+      Owns docs/designs/. Reviews requirements for implementability and
+      completeness; raises CLARIFICATION_REQUEST events to the product-owner.
+      In stage 2 writes or updates the design document.
+    permission: review_only
+    model:
+      name: claude-opus-4.8
+    bootstrap_prompt_file: prompts/architect-bootstrap.md
+
+  - name: tester
+    role: "QA lead: ensures requirements are testable and the test plan is complete"
+    description: >
+      Owns docs/testplans/. Reviews requirements for testability and definition
+      of done; raises CLARIFICATION_REQUEST events to the product-owner.
+      In stage 2 writes or updates the acceptance test plan.
+      In stage 3 reviews implementation against the test plan.
+    permission: review_only
+    model:
+      name: gpt-5.4
+    bootstrap_prompt_file: prompts/tester-bootstrap.md
+
+  - name: implementer
+    role: "Engineer: implements code and test changes based on the agreed design"
+    description: >
+      Owns runner/ and tests/. Reads the approved design and test plan from
+      stage 2, implements the changes, and waits for code-reviewer and tester
+      REVIEW_DONE before closing the stage.
+    permission: code_suggestion_allowed
+    model:
+      name: claude-sonnet-4.6
+    bootstrap_prompt_file: prompts/implementer-bootstrap.md
+
+  - name: code-reviewer
+    role: "Code reviewer: reviews production and test code for quality before human review"
+    description: >
+      Reviews the implementer's code and test changes in stage 3 for
+      correctness, clarity, conventions, and risk. Comments only; MUST NOT
+      provide code snippets or edits. Emits REVIEW_DONE when satisfied.
+    permission: review_only
+    model:
+      name: qwen-3-coder-next-onprem
+      provider_base_url: http://oncs-agentic-ai-llm-gateway.ciena.com:4000
+      api_key_env: COPILOT_PROVIDER_API_KEY
+    bootstrap_prompt_file: prompts/code-reviewer-bootstrap.md
+
+  - name: documenter
+    role: "Technical writer: keeps user-facing documentation accurate and complete"
+    description: >
+      Owns docs/manual/. Updates the manual based on the implemented change,
+      reading the approved design and the implementation outputs.
+    permission: review_only
+    model:
+      name: qwen-3.6-27b-onprem
+      provider_base_url: http://oncs-agentic-ai-llm-gateway.ciena.com:4000
+      api_key_env: COPILOT_PROVIDER_API_KEY
+    bootstrap_prompt_file: prompts/documenter-bootstrap.md
+
+stages:
+  # ── Stage 1 ──────────────────────────────────────────────────────────────────
+  # product-owner drafts/updates requirements.
+  # architect and tester review independently and may raise CLARIFICATION_REQUESTs.
+  # product-owner addresses all questions, then emits STAGE_COMPLETE.
+  # architect and tester emit REVIEW_DONE (not STAGE_COMPLETE) when satisfied.
+  - id: requirements
+    description: >
+      Product owner updates requirements to reflect the change request.
+      Architect and tester review for implementability and testability,
+      raising clarifications until satisfied.
+    agents: [product-owner, architect, tester]
+    instructions:
+      product-owner: prompts/requirements-product-owner.md
+      architect: prompts/requirements-architect.md
+      tester: prompts/requirements-tester.md
+    timeout_seconds: 7200
+    completion:
+      events:
+        - type: STAGE_COMPLETE
+          source: product-owner
+      files:
+        - path: stages/requirements/outputs/requirements.md
+          min_bytes: 100
+
+  # ── Stage 2 ──────────────────────────────────────────────────────────────────
+  # architect and tester work in parallel; each reads the approved requirements
+  # from stage 1 and produces their respective documents independently.
+  - id: design-and-testplan
+    description: >
+      Architect produces or updates the design document.
+      Tester produces or updates the acceptance test plan.
+      Both work in parallel and each closes independently.
+    agents: [architect, tester]
+    instructions:
+      architect: prompts/design-architect.md
+      tester: prompts/testplan-tester.md
+    timeout_seconds: 7200
+    completion:
+      events:
+        - type: STAGE_COMPLETE
+          source: [architect, tester]
+      files:
+        - path: stages/design-and-testplan/outputs/design.md
+          min_bytes: 100
+        - path: stages/design-and-testplan/outputs/testplan.md
+          min_bytes: 100
+
+  # ── Stage 3 ──────────────────────────────────────────────────────────────────
+  # implementer makes code and test changes based on the design.
+  # code-reviewer reviews the code/tests (comments only) and emits REVIEW_DONE.
+  # tester reviews implementation against the test plan and emits REVIEW_DONE.
+  # implementer addresses gaps, then emits STAGE_COMPLETE.
+  - id: implementation
+    description: >
+      Implementer applies code and test changes per the approved design.
+      Code-reviewer checks the code and tests for quality; tester reviews the
+      implementation against the test plan. Both raise gaps; implementer
+      addresses them and closes the stage.
+    agents: [implementer, code-reviewer, tester]
+    instructions:
+      implementer: prompts/implementation-implementer.md
+      code-reviewer: prompts/implementation-code-reviewer.md
+      tester: prompts/implementation-tester.md
+    timeout_seconds: 7200
+    completion:
+      events:
+        - type: STAGE_COMPLETE
+          source: implementer
+      files:
+        - path: stages/implementation/outputs/implementation-summary.md
+          min_bytes: 50
+
+  # ── Stage 4 ──────────────────────────────────────────────────────────────────
+  # documenter updates docs/manual/ based on what changed.
+  - id: documentation
+    description: >
+      Documenter reviews the implemented changes and updates docs/manual/
+      to reflect new or changed behaviour.
+    agents: [documenter]
+    instructions:
+      documenter: prompts/documentation-documenter.md
+    timeout_seconds: 600
+    completion:
+      events:
+        - type: STAGE_COMPLETE
+          source: documenter
+      files:
+        - path: stages/documentation/outputs/documentation-summary.md
+          min_bytes: 50
+
+artifacts:
+  - name: requirements
+    path: stages/requirements/outputs/requirements.md
+    description: "Updated requirements document for this change."
+    required: true
+  - name: design
+    path: stages/design-and-testplan/outputs/design.md
+    description: "Updated architecture / design document."
+    required: true
+  - name: testplan
+    path: stages/design-and-testplan/outputs/testplan.md
+    description: "Updated acceptance test plan."
+    required: true
+  - name: implementation-summary
+    path: stages/implementation/outputs/implementation-summary.md
+    description: "Summary of code changes made by the implementer."
+    required: true
+  - name: documentation-summary
+    path: stages/documentation/outputs/documentation-summary.md
+    description: "Summary of documentation changes made."
+    required: true
+
+defaults:
+  stage_timeout_seconds: 900
+  agent_ready_timeout_seconds: 120
+  shutdown_grace_seconds: 15

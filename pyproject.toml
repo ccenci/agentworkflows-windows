@@ -29,5 +29,8 @@ dev = [
 packages = ["runner"]
 artifacts = ["runner/schemas/*.json", "runner/prompts/*.md"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"scripts/llm-agent.sh" = "scripts/llm-agent.sh"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

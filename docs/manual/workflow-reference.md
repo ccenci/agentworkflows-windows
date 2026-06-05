@@ -73,7 +73,7 @@ agents:
 | `permission` | no | `review_only` (default) or `code_suggestion_allowed`. Sets the `AGENTIC_AGENT_PERMISSION` environment variable. |
 | `model.name` | yes | Model identifier passed as `COPILOT_MODEL`. |
 | `model.provider_base_url` | no | LLM gateway URL passed as `COPILOT_PROVIDER_BASE_URL`. |
-| `model.offline` | no | Default `true`. If `true`, sets `COPILOT_OFFLINE=true`. |
+| `model.offline` | no | Default `false`. If `true`, sets `COPILOT_OFFLINE=true`. Omitting this field does not set `COPILOT_OFFLINE`. |
 | `model.api_key_env` | no | Default `COPILOT_PROVIDER_API_KEY`. If set to a different env var name, the runner reads that variable from the host environment and forwards it as `COPILOT_PROVIDER_API_KEY`. |
 | `command` | no | Array of strings overriding the default agent executable (`/opt/agentic/llm-agent.sh`). |
 | `bootstrap_prompt_file` | no | Path relative to `workflow.yaml` to an extra Markdown file appended after the standard bootstrap prompt. |

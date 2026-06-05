@@ -1,0 +1,53 @@
+# Runtime inputs for the code-update workflow.
+
+change_request: >
+  Add an "interactive mode" to the runner CLI so a human can join the AgentBus
+  during a workflow run and participate in real-time collaboration with the agents.
+
+  **Core requirements:**
+
+  1. **Bus message display** — When the runner is in interactive mode, AgentBus
+     messages should be printed to the terminal in an easy-to-read format. At
+     minimum show: event type, source agent, destination agent, body text, and
+     a timestamp. Color-coding by event type or agent would improve readability.
+
+  2. **Human inbox** — Messages addressed to the human (such as QUESTION events
+     from the product-owner, or REVIEW_REQUEST events from any agent) should
+     accumulate in an inbox. The user should be able to see all pending messages
+     at a glance, select any message to read its full contents, and reply to it.
+
+  3. **Reply to messages** — When the user selects a message from the inbox,
+     they should be able to compose a reply. The reply should be emitted to the
+     bus as an event directed back to the original sender (e.g., APPROVE,
+     REJECT, ANSWER, or a free-form reply). The interface should make it clear
+     which message is being replied to.
+
+  4. **Compose new messages** — At any time, the human should be able to create
+     a new message and send it to one or more agents on the bus. This is not
+     limited to replying to inbox messages; the user can initiate conversations
+     or broadcast announcements.
+
+  5. **Mail-reader style interface** — One option is a mail-reader-style TUI
+     (terminal user interface) where:
+     - All messages appear in an inbox list (like a mail client).
+     - Any message can be selected to read its full contents in a detail pane.
+     - Selected messages can be replied to.
+     - A compose command is always available to create a new message.
+     - New messages arriving on the bus appear in the inbox in real time.
+
+  6. **CLI integration** — The interactive mode should be activated via a CLI
+     flag on `runner run`, for example `--interactive`. When this flag is set,
+     the runner joins the bus as participant `human` and enters the interactive
+     loop. The `interactive` input in workflow.yaml should also be respected
+     (agents check this flag to decide whether to emit REVIEW_REQUEST to the
+     human and block on APPROVE/REJECT).
+
+  **Non-goals for this iteration:**
+
+  - No GUI or web interface; terminal-only.
+  - No persistent storage of the inbox between runs.
+  - No authentication or multi-user support.
+
+scope_hint: runner/cli.py, runner/run.py, runner/bus.py, runner/stages.py, docs/manual/cli-reference.md, docs/manual/quickstart.md, docs/requirements/functional-requirements.md
+
+interactive: true
