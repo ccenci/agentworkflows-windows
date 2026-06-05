@@ -79,6 +79,46 @@ agents:
 | `bootstrap_prompt_file` | no | Path relative to `workflow.yaml` to an extra Markdown file appended after the standard bootstrap prompt. |
 | `env` | no | Additional environment variables injected into the agent process. |
 
+### Writing a workflow-specific bootstrap file
+
+When `bootstrap_prompt_file` is set, the runner prepends the standard runner bootstrap (covering bus loop, event protocol, permissions, termination, and secret handling) and appends the workflow file after a `## Workflow-specific instructions` transition heading. The combined prompt looks like:
+
+```
+{runner bootstrap content}
+
+---
+
+## Workflow-specific instructions
+
+{bootstrap_prompt_file content}
+```
+
+The workflow bootstrap file should contain **only** content that is unique to the workflow:
+
+- **Ownership** — which directories or files this agent reads and writes.
+- **Coordination protocols** — the stage-by-stage sequence of events this agent emits and waits for.
+- **Output formats** — required document structure or schema for files the agent produces.
+- **Workflow-specific constraints** — file-boundary rules specific to this workflow.
+
+Do **not** repeat bus-loop instructions, secret-handling rules, or termination behaviour — the runner bootstrap already covers them. Duplicating runner-provided instructions is tolerated (for backward compatibility) but no longer recommended.
+
+Minimal example:
+
+```markdown
+## Your ownership
+
+You own `docs/designs/` (write) and `docs/requirements/` (read-only).
+Never modify files outside `docs/designs/`.
+
+## Stage protocol: design-and-testplan
+
+1. Wait for `STAGE_INSTRUCTION` addressed to you.
+2. Read `stages/requirements/outputs/requirements.md`.
+3. Write `{outputs_dir}/design.md`.
+4. Emit `REVIEW_REQUEST` directed to `human`, then block for `APPROVE`/`REJECT`.
+5. On approval, emit `STAGE_COMPLETE` with `{"stage_id":"design-and-testplan","outputs":["design.md"]}`.
+```
+
 ### Permission model
 
 | Value | Meaning |

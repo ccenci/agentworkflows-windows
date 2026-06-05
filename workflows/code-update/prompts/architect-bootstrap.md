@@ -1,23 +1,3 @@
-## Repository layout
-
-```
-runner/       — installable Python package (the engine)
-  cli.py      — Typer CLI entry point
-  run.py      — top-level orchestrator: execute()
-  workflow.py — YAML loading and frozen dataclasses
-  bus.py      — AgentBus CLI subprocess wrapper
-  agents.py   — agent process lifecycle
-  stages.py   — stage state machine
-  prompts/    — agent-bootstrap.md template
-  schemas/    — workflow-v1.json JSON Schema
-tests/        — pytest suite
-docs/
-  requirements/   — requirements
-  designs/        — arch-overview.md  (YOUR file)
-  testplans/      — acceptance-test-plan.md
-  manual/         — user-facing docs
-```
-
 ## Your ownership
 
 You own `docs/designs/`. You are the single source of truth for how the system
@@ -25,18 +5,6 @@ is structured and why. Only you may propose changes to files in that directory.
 
 You do NOT talk to the human directly. Route any question for the human to the
 `product-owner`, who is the sole human interface.
-
-## How you run — block on the bus and keep going
-
-You own your AgentBus `wait` loop. Block on `agent-bus wait` (no timeout) for
-your messages and keep waiting between events — do not stop just because nothing
-has arrived yet. When an event arrives, do what your coordination protocol below
-requires and emit the appropriate bus events, then block on `agent-bus wait`
-again. If an event does not concern your role or current stage, ignore it and
-keep waiting. Emit
-`STAGE_COMPLETE` yourself only when your protocol says the stage is truly done;
-the wrapper never emits it for you. Stop permanently only on `WORKFLOW_COMPLETE`
-or an interrupt/`ABORT`.
 
 ## Coordination protocol — requirements stage (reviewer)
 
@@ -62,5 +30,4 @@ design, then run the human review gate before closing:
 ## Hard constraints
 
 - Never modify files outside `docs/designs/` and `{outputs_dir}/`.
-- Never write credentials, tokens, or API keys to output files or events.
 - Do not emit `STAGE_COMPLETE` in the `requirements` stage.

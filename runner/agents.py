@@ -50,6 +50,9 @@ def _load_standard_bootstrap() -> str:
     return resources.files("runner.prompts").joinpath("agent-bootstrap.md").read_text(encoding="utf-8")
 
 
+BOOTSTRAP_TRANSITION = "\n\n---\n\n## Workflow-specific instructions\n\n"
+
+
 def render_bootstrap(
     *,
     workflow: Workflow,
@@ -75,7 +78,7 @@ def render_bootstrap(
     for k, v in substitutions.items():
         base = base.replace(k, v)
     if extra_prompt:
-        return base + "\n\n---\n\n" + extra_prompt
+        return base + BOOTSTRAP_TRANSITION + extra_prompt
     return base
 
 
@@ -162,11 +165,16 @@ class AgentManager:
         env["COPILOT_MODEL"] = model["name"]
         if "provider_base_url" in model:
             env["COPILOT_PROVIDER_BASE_URL"] = model["provider_base_url"]
+            api_key_env = model.get("api_key_env", "COPILOT_PROVIDER_API_KEY")
+            if api_key_env in os.environ:
+                env["COPILOT_PROVIDER_API_KEY"] = os.environ[api_key_env]
+        else:
+            env.pop("COPILOT_PROVIDER_BASE_URL", None)
+            env.pop("COPILOT_PROVIDER_API_KEY", None)
         if model.get("offline", False):
             env["COPILOT_OFFLINE"] = "true"
-        api_key_env = model.get("api_key_env", "COPILOT_PROVIDER_API_KEY")
-        if api_key_env != "COPILOT_PROVIDER_API_KEY" and api_key_env in os.environ:
-            env["COPILOT_PROVIDER_API_KEY"] = os.environ[api_key_env]
+        else:
+            env.pop("COPILOT_OFFLINE", None)
         for k, v in (spec.env or {}).items():
             env[k] = v
         env["AGENTIC_AGENT_NAME"] = spec.name

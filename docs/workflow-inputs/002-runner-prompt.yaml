@@ -1,0 +1,125 @@
+# Change request: move common runner interaction instructions from
+# workflow prompts into the runner framework, so workflow creators only
+# need to write workflow-specific instructions.
+#
+# Run with:
+#   export COPILOT_PROVIDER_API_KEY="$(cat .copilot_provider_api_key)"
+#   runner run workflows/code-update/workflow.yaml \
+#     --input workflows/code-update/inputs.yaml --run-dir ./run
+
+change_request: |
+  Move common runner interaction instructions out of workflow-specific prompt
+  files and into the runner framework, so they are injected automatically and
+  workflow creators can focus on what is unique to their workflow.
+
+  **The problem**
+
+  Every workflow bootstrap prompt (product-owner-bootstrap.md, architect-bootstrap.md,
+  tester-bootstrap.md, implementer-bootstrap.md, code-reviewer-bootstrap.md,
+  documenter-bootstrap.md) repeats the same blocks of text:
+
+  1. **"How you run — block on the bus and keep going"** — An almost identical
+     paragraph appears in every bootstrap file, telling the agent to block on
+     `agent-bus wait` with no timeout, handle events, emit bus events per
+     protocol, ignore irrelevant events, and stop on WORKFLOW_COMPLETE or ABORT.
+     This is runner-specific behavior, not workflow-specific.
+
+  2. **"Never write credentials, tokens, or API keys"** — Every bootstrap's
+     "Hard constraints" section includes this. The runner's own agent-bootstrap.md
+     already contains a "Secrets" rule that covers this.
+
+  3. **"Stop permanently only on WORKFLOW_COMPLETE or an interrupt/ABORT"** —
+     Repeated in every bootstrap. The runner's agent-bootstrap.md already has a
+     "Termination" section.
+
+  4. **Repository layout** — Every bootstrap includes a truncated copy of the
+     repo structure. Most of it is identical; only the "YOUR files" annotation
+     differs per agent.
+
+  The runner's `agent-bootstrap.md` already tells agents to block on the bus,
+  respect permissions, stay in scope, handle secrets, and terminate correctly.
+  The workflow bootstraps are repeating these instructions, making them longer
+  than necessary and harder to maintain.
+
+  **The solution**
+
+  The runner should inject a complete set of "runner interaction rules" that
+  workflow bootstraps can assume. Workflow bootstrap files should only contain:
+
+  - **Agent ownership** — which directories or files this agent owns in this
+    workflow (e.g., "You own `docs/designs/`").
+  - **Workflow-specific coordination protocols** — the stage-by-stage dance
+    this agent performs (e.g., "Wait for DRAFT_READY from product-owner,
+    review, emit REVIEW_DONE").
+  - **Workflow-specific output formats** — required document structure
+    (e.g., the requirements.md template).
+  - **Workflow-specific hard constraints** — file boundaries unique to this
+    workflow (e.g., "Never modify files outside `docs/designs/`").
+
+  The runner's agent-bootstrap.md should be the single source of truth for:
+
+  - How to block on the bus and loop between events.
+  - What metadata fields STAGE_INSTRUCTION events carry (stage_id, run_dir,
+    outputs_dir, inputs).
+  - How to emit events (STAGE_COMPLETE, STAGE_FAILED, etc.).
+  - Permission enforcement (review_only vs code_suggestion_allowed).
+  - Termination conditions (WORKFLOW_COMPLETE, ABORT).
+  - Secret handling (never log or include credentials).
+  - Event brevity (keep body short, put detail in metadata or files).
+  - General file-writing rules (write outputs under outputs_dir).
+
+  **What to change**
+
+  1. **runner/prompts/agent-bootstrap.md** — Ensure it is comprehensive enough
+     that workflow bootstraps do not need to repeat any of the above runner
+     interaction rules. Add or strengthen sections if needed. The goal is that
+     an agent receiving ONLY the runner bootstrap knows exactly how to interact
+     with the runner framework.
+
+  2. **Workflow bootstrap files** (all files in
+     `workflows/code-update/prompts/*-bootstrap.md`) — Remove the duplicated
+     "How you run" sections, the duplicated secret/termination constraints, and
+     the redundant repository layout. Keep only workflow-specific content:
+     ownership, coordination protocols, output formats, and workflow-specific
+     constraints.
+
+  3. **runner/agents.py `render_bootstrap()`** — The function already appends
+     the workflow's extra bootstrap prompt after the runner's standard bootstrap.
+     Verify the ordering is correct (runner instructions first, then workflow
+     instructions) so the agent sees the framework rules before the workflow
+     specifics. Consider whether a separator or transition sentence helps the
+     agent understand the two sections.
+
+  4. **Documentation** — Update `docs/manual/agent-guide.md` to explain the
+     split: what the runner provides vs. what workflow creators write. Update
+     `docs/manual/workflow-reference.md` to show a streamlined bootstrap example.
+
+  **Constraints**
+
+  - Keep the runner generic. The injected instructions must apply to ANY
+    workflow, not just code-update.
+  - Backward compatible: existing workflows that still repeat instructions
+    should not break (agents should tolerate seeing the same instruction twice
+    during a transition period).
+  - Do not change the bootstrap_prompt_file mechanism or the append ordering
+    in render_bootstrap().
+  - The agent-bootstrap.md template should remain a simple string-template
+    (no new templating engine or complex syntax).
+
+  **Acceptance criteria**
+
+  - No workflow bootstrap file contains a "How you run" or equivalent bus-loop
+    instruction block.
+  - No workflow bootstrap file repeats the secret-handling or termination rules.
+  - The runner's agent-bootstrap.md is self-contained: an agent that receives
+    only the runner bootstrap (no extra prompt) knows how to block on the bus,
+    handle events, emit events, respect permissions, and terminate.
+  - The code-update workflow bootstraps are noticeably shorter (at least 30%
+    reduction in total lines across all bootstrap files).
+  - Existing tests pass; add or update tests if the bootstrap rendering changes.
+  - Agent guide documentation reflects the new split between runner-provided
+    and workflow-provided instructions.
+
+scope_hint: "runner/prompts/agent-bootstrap.md, runner/agents.py, workflows/code-update/prompts/*-bootstrap.md, docs/manual/agent-guide.md, docs/manual/workflow-reference.md"
+
+interactive: true

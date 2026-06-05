@@ -8,6 +8,29 @@ An agent is a long-lived subprocess spawned by the runner before the first stage
 
 The default executable is `/opt/agentic/llm-agent.sh`. Override it per-agent with the `command` field in the workflow YAML.
 
+## Runner-provided vs workflow-provided instructions
+
+The agent's bootstrap prompt has two sections, separated by a horizontal rule and the heading `## Workflow-specific instructions`:
+
+| Section | Source | What it covers |
+| --- | --- | --- |
+| **Runner bootstrap** | `runner/prompts/agent-bootstrap.md` (always prepended) | Bus-wait loop, `STAGE_INSTRUCTION` metadata fields, emitting `STAGE_COMPLETE`/`STAGE_FAILED`, permission enforcement, termination on `WORKFLOW_COMPLETE`/`ABORT`, secret handling, event brevity, file-output rules. |
+| **Workflow-specific instructions** | `bootstrap_prompt_file` (appended, optional) | Agent ownership (directories/files), coordination protocols per stage, output formats, workflow-specific file-boundary constraints. |
+
+The runner bootstrap is the single source of truth for generic agent-framework interaction. Workflow bootstrap files should **not** repeat bus-loop instructions, secret-handling rules, or termination behaviour — the runner already injects them. Duplicating runner-provided instructions is tolerated (for backward compatibility during migration) but is no longer recommended.
+
+When a `bootstrap_prompt_file` is present, the rendered prompt always follows this structure:
+
+```markdown
+{runner bootstrap content}
+
+---
+
+## Workflow-specific instructions
+
+{workflow bootstrap content}
+```
+
 ## Environment variables
 
 The runner sets these variables in every agent's environment:

@@ -52,7 +52,12 @@ For each event:
 
 If an event does not concern your role or current stage, ignore it and keep
 waiting. Emit `STAGE_COMPLETE` only when your protocol says the stage is truly
-done. If you cannot complete the stage, emit `STAGE_FAILED` with a reason.
+done — the runner never emits `STAGE_COMPLETE` on your behalf. If you cannot
+complete the stage, emit `STAGE_FAILED` with a reason.
+
+A stage may include a human review gate; when it does, the workflow-specific
+section below defines that gate (typically: emit `REVIEW_REQUEST --dest human`
+and block for an `APPROVE` or `REJECT` response).
 
 If you ever do exit early, a supervisor re-launches you (with full memory) when
 the next message for you arrives — but prefer to stay blocked on the bus
