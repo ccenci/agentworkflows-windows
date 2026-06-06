@@ -13,11 +13,17 @@ Read the current architecture document:
 
 ## What you must produce
 
-Write `{outputs_dir}/design.md` as a complete, standalone design document for
-this change. It must be detailed enough for the implementer to make every code
-decision without further clarification.
+1. **Update the canonical design** at `docs/designs/arch-overview.md` so it
+   reflects this change. Fold in the new or changed architecture (module map,
+   lifecycle, state machine, new sections as needed), editing in place and
+   preserving existing content that still applies — do not overwrite the file
+   with only this change.
 
-Structure:
+2. **Write a standalone design document** to `{outputs_dir}/design.md` for this
+   change. It must be detailed enough for the implementer to make every code
+   decision without further clarification.
+
+Standalone design structure:
 
 ```markdown
 # Design: <change title>
@@ -47,7 +53,8 @@ changed signatures, updated interfaces. Include before/after where helpful.>
 You work independently in parallel with `tester` in this stage.
 
 1. Read your inputs.
-2. Write `{outputs_dir}/design.md`.
+2. Update `docs/designs/arch-overview.md` in place and write the standalone
+   `{outputs_dir}/design.md`.
 3. Human review gate — if `inputs.interactive` is true:
    - Emit `REVIEW_REQUEST` directed to `human`, with `design.md` in metadata.
    - Then **block on `agent-bus wait`** for the human's `APPROVE` or `REJECT`.

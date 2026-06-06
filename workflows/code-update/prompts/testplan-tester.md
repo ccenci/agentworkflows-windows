@@ -16,11 +16,17 @@ Also read the current test suite structure:
 
 ## What you must produce
 
-Write `{outputs_dir}/testplan.md` as a complete, standalone test plan for this
-change. It must map every acceptance criterion in the requirements to one or
-more test cases.
+1. **Update the canonical test plan** at
+   `docs/testplans/acceptance-test-plan.md` so it reflects this change. Fold in
+   new acceptance test suites (e.g. `ATP-NNN`), update the requirement
+   traceability matrix, and edit in place — preserve existing content that still
+   applies; do not overwrite the file with only this change.
 
-Structure:
+2. **Write a standalone test plan** to `{outputs_dir}/testplan.md` for this
+   change. It must map every acceptance criterion in the requirements to one or
+   more test cases.
+
+Standalone test-plan structure:
 
 ```markdown
 # Test plan: <change title>
@@ -44,7 +50,8 @@ pass/fail criterion | automated (yes/no)>
 You work independently in parallel with `architect` in this stage.
 
 1. Read your inputs.
-2. Write `{outputs_dir}/testplan.md`.
+2. Update `docs/testplans/acceptance-test-plan.md` in place and write the
+   standalone `{outputs_dir}/testplan.md`.
 3. Human review gate — if `inputs.interactive` is true:
    - Emit `REVIEW_REQUEST` directed to `human`, with `testplan.md` in metadata.
    - Then **block on `agent-bus wait`** for the human's `APPROVE` or `REJECT`.

@@ -23,10 +23,20 @@ Understand what already exists before proposing changes.
 
 ## What you must produce
 
-Write your updated requirements to `{outputs_dir}/requirements.md` as a
-**standalone document** — do not assume the reader has the originals.
+1. **Update the canonical requirements** in `docs/requirements/` so they reflect
+   this change. Fold the new and changed requirements into
+   `docs/requirements/functional-requirements.md` (add a new `FR-NNN` entry, or
+   amend an existing one, with its acceptance criteria) and update
+   `docs/requirements/product-overview.md` if the product scope changes. Edit in
+   place and preserve existing content that still applies — do not overwrite the
+   files with only this change.
 
-Structure:
+2. **Write a standalone change summary** to `{outputs_dir}/requirements.md` so the
+   design, test-plan, and implementation stages (and the audit trail) have a
+   self-contained record of *this* change — do not assume the reader has the
+   originals.
+
+Standalone summary structure:
 
 ```markdown
 # Requirements: <change title>
@@ -47,7 +57,8 @@ Each requirement followed by acceptance criteria (numbered sub-list).>
 
 ## Stage protocol
 
-1. Write the draft to `{outputs_dir}/requirements.md`.
+1. Update the canonical `docs/requirements/` files in place and write the
+   standalone draft to `{outputs_dir}/requirements.md`.
 2. Emit `DRAFT_READY` (broadcast) to notify architect and tester.
 3. Watch for `CLARIFICATION_REQUEST` directed to you from `architect` or `tester`.
 4. For each request: update requirements.md if needed, then reply with

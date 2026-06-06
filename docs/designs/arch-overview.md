@@ -44,6 +44,7 @@ runner/
 ├── bus.py             AgentBus CLI subprocess wrapper
 ├── agents.py          Agent process lifecycle
 ├── stages.py          Stage state machine
+├── interactive.py     Interactive human session (mail-reader REPL)
 ├── prompts/
 │   └── agent-bootstrap.md   Bootstrap prompt template
 └── schemas/
@@ -53,12 +54,13 @@ runner/
 ### Dependency rules
 
 ```text
-cli.py      → run.py
-run.py      → workflow.py, bus.py, agents.py, stages.py
-stages.py   → bus.py, workflow.py
-agents.py   → workflow.py
-bus.py      (no internal deps)
-workflow.py (no internal deps)
+cli.py        → run.py
+run.py        → workflow.py, bus.py, agents.py, stages.py, interactive.py
+stages.py     → bus.py, workflow.py
+agents.py     → workflow.py
+interactive.py → bus.py
+bus.py        (no internal deps)
+workflow.py   (no internal deps)
 ```
 
 No circular dependencies.
@@ -72,8 +74,9 @@ No circular dependencies.
 | `workflow.py` | Parses and validates workflow YAML against `workflow-v1.json`. Builds frozen dataclasses (`Workflow`, `AgentSpec`, `StageSpec`, etc.). Normalises inputs. |
 | `bus.py` | Thin wrapper around the `agent-bus` CLI. Starts/stops the server subprocess. Exposes `emit()`, `wait()`, `log()` as Python methods. Returns `Event` dataclass instances. |
 | `agents.py` | Spawns agent subprocesses. Renders bootstrap prompts (8 substitutions + optional extra). Writes `bootstrap.md`, `pid`. Shuts down process groups on completion. |
-| `stages.py` | Emits `STAGE_START` and directed `STAGE_INSTRUCTION` events. Polls the bus in a deadline loop. Evaluates event and file completion criteria. Emits `STAGE_COMPLETE` when all criteria pass. |
-| `prompts/agent-bootstrap.md` | Template for the behavioral contract delivered to each agent via stdin. Contains the standard event loop, cursor guidance, file output rules, and permission enforcement rules. |
+| `stages.py` | Emits `STAGE_START` and directed `STAGE_INSTRUCTION` events. Polls the bus in a deadline loop. Evaluates event and file completion criteria. Logs `PROGRESS` events without counting them. Emits `STAGE_COMPLETE` when all criteria pass. |
+| `interactive.py` | Interactive human session. Runs a mail-reader REPL on the main thread with a background event poller, renders bus events live, manages a pending `dest=human` inbox, and emits the human's replies and composed messages over the bus. |
+| `prompts/agent-bootstrap.md` | Self-contained template for the behavioral contract delivered to each agent via stdin. Contains the standard event loop, cursor guidance, file output rules, progress reporting, permission enforcement, and termination rules. |
 | `schemas/workflow-v1.json` | JSON Schema Draft 2020-12 for `workflow.yaml`. Defines patterns, enums, required fields, and size constraints. |
 
 ## 3. Run lifecycle
@@ -159,6 +162,10 @@ StageRunner.run()
 
 A file criterion is satisfied when the file at `{run_dir}/{path}` exists and its size is ≥ `min_bytes` (default 0). Checked on every loop iteration, not only when an event arrives.
 
+### PROGRESS events
+
+When the wait loop receives a `PROGRESS` event for the active stage, the runner logs it at INFO level (emitting agent, stage id, `task`, `progress`) and continues. `PROGRESS` never advances an event or file criterion, and malformed `PROGRESS` metadata is tolerated without aborting the stage. See [§11](#11-progress-reporting).
+
 ## 5. Agent lifecycle
 
 ```text
@@ -168,7 +175,7 @@ AgentManager.start_all()
     2. Perform 8 string substitutions:
          {agent_name}, {agent_role}, {workflow_name}, {run_id},
          {scope}, {bus_socket}, {events_log}, {permission}
-    3. If bootstrap_prompt_file set → append extra prompt after '---' separator
+    3. If bootstrap_prompt_file set → append extra prompt after a '---' separator and a '## Workflow-specific instructions' heading
     4. Write rendered prompt to agents/{name}/bootstrap.md
     5. Build env: os.environ.copy() + model vars + AGENTIC_* vars + spec.env overrides
     6. subprocess.Popen(cmd, stdin=PIPE, ..., start_new_session=True)
@@ -208,7 +215,8 @@ The runner itself never interprets agent output as patches. The constraint is be
 
 - **Stages are sequential.** Stage N+1 begins only when stage N's `StageRunResult.ok` is `True`.
 - **Agents within a stage run concurrently.** Each agent is an independent subprocess; the runner dispatches `STAGE_INSTRUCTION` to all stage agents and then polls the bus for completion criteria from any of them.
-- **The runner is single-threaded.** `bus.wait()` blocks the runner loop with a 30-second timeout slice. The stage deadline is checked on each iteration.
+- **The orchestration loop is single-threaded.** `bus.wait()` blocks the runner loop with a 30-second timeout slice. The stage deadline is checked on each iteration.
+- **Interactive mode adds one background thread.** When `--interactive` is active, the stage orchestration runs on a background worker thread while `InteractiveSession` owns the main-thread REPL. Ownership is lock-free: `workflow_done`/`outcome` are written only by the worker, `abort_requested` may be set idempotently by either side, and `fatal_reason` is published before `abort_requested` so it is observed first. Non-interactive runs remain single-threaded.
 - **Agent subprocesses use `start_new_session=True`.** Shutdown sends SIGTERM to the process group, ensuring agent child processes are also terminated.
 
 ## 9. Scope and run identity
@@ -227,5 +235,31 @@ Any unhandled exception in the main execution path triggers:
 1. `bus.emit(WORKFLOW_ABORT, interrupt=True)` — wakes all blocked agent waits.
 2. `result.ok = False` with the exception message as the reason.
 3. The `finally` block shuts down agents and the bus server, and writes the summary.
+
+## 11. Progress reporting
+
+Long-running agent tasks emit `PROGRESS` broadcast events so reviewers and any human observer can see work advancing between coordination events.
+
+- **Emission is the agent's responsibility.** The runner bootstrap instructs agents to emit a `PROGRESS` broadcast when a task will take more than a couple of minutes, plus follow-up events at natural checkpoints (a finished file, a completed section, an `X of Y` milestone). Trivial work is excluded.
+- **Required metadata.** Every `PROGRESS` event carries `metadata.stage_id`, `metadata.task`, and `metadata.progress`; the body stays brief.
+- **Fire-and-forget.** `PROGRESS` is a broadcast (no `dest`); agents never wait for acknowledgement.
+- **Runner handling.** `StageRunner.run()` logs active-stage `PROGRESS` at INFO and `continue`s, so it is preserved in `stages/{id}/status.json` but never satisfies a completion criterion. In interactive mode the event also surfaces in the human's feed (de-emphasised colour).
+
+## 12. Interactive mode (human-in-the-loop)
+
+When `runner run --interactive` (or the `interactive` workflow input) is set, a human joins the run scope as the bus participant `human`.
+
+- **Session startup.** `run.py` resolves the effective `interactive` value, records it in the normalized inputs and `STAGE_INSTRUCTION` metadata, and starts `InteractiveSession` before stage waiting. The participant `human` is excluded from the `AGENT_READY` quorum and from default stage completion criteria unless explicitly named.
+- **Mail-reader REPL.** `interactive.py` renders bus events live, maintains an inbox of pending `dest=human` events (broadcasts excluded), and lets the human open, reply to, or dismiss each item. Replies (`ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`) are emitted with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq`. The human may also compose new outbound events to one agent, several named agents, or broadcast; recipients are de-duplicated and unknown names are rejected.
+- **Non-blocking input.** A background poller drains the bus on each `select.select()` timeout slice (POSIX-only) so new mail appears even while an input prompt is open. Failed sends preserve the draft for retry.
+- **Lifecycle.** The session exits cleanly on `WORKFLOW_COMPLETE` and on `WORKFLOW_ABORT`/fatal error (after rendering the final outcome). The inbox is run-local and not persisted. Persistent bus failure sets `fatal_reason` and requests abort.
+
+## 13. Bootstrap composition (runner vs workflow)
+
+The bootstrap delivered to each agent is composed from two parts so workflow authors write only workflow-specific guidance.
+
+- **Runner bootstrap (always first).** `runner/prompts/agent-bootstrap.md` is the self-contained, generic contract: bus-wait loop, `STAGE_INSTRUCTION` metadata, event emission, progress reporting, permission enforcement, secret handling, termination, and file-output rules. It is a plain string template (eight substitutions).
+- **Workflow bootstrap (appended).** If an agent declares `bootstrap_prompt_file`, `render_bootstrap()` appends it after a `---` rule and a `## Workflow-specific instructions` heading. Workflow files carry only ownership, coordination protocols, output formats, and workflow-specific constraints.
+- **Compatibility.** Ordering and the `bootstrap_prompt_file` mechanism are unchanged; a missing/unreadable file fails through the existing error path; workflows that still duplicate runner-provided instructions render and run without error.
 
 A `STAGE_FAILED` event from any agent raises `RuntimeError` inside `execute()`, which then follows the same abort path. This means a single agent failure always terminates the entire run.

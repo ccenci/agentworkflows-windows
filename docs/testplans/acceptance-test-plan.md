@@ -17,8 +17,8 @@ This plan defines acceptance validation for the agentic workflow runner MVP. The
 | Source | Coverage |
 | --- | --- |
 | `docs/requirements/product-overview.md` | Product vision, users, core concepts, MVP boundaries. |
-| `docs/requirements/functional-requirements.md` | FR-001 through FR-020. |
-| `docs/designs/arch-overview.md` | Module map, run lifecycle, stage state machine, agent lifecycle, concurrency model. |
+| `docs/requirements/functional-requirements.md` | FR-001 through FR-023. |
+| `docs/designs/arch-overview.md` | Module map, run lifecycle, stage state machine, agent lifecycle, concurrency model, progress reporting, interactive mode, bootstrap composition. |
 
 ## 3. Quality gates
 
@@ -327,6 +327,53 @@ Use isolated temporary directories for all automated tests.
 | ATP-018.2 | Agent declared `code_suggestion_allowed`. | `AGENTIC_AGENT_PERMISSION=code_suggestion_allowed` in agent env. |
 | ATP-018.3 | Bootstrap prompt `{permission}` substitution. | `review_only` or `code_suggestion_allowed` appears in `bootstrap.md`. |
 
+### ATP-019: Interactive human collaboration mode
+
+**References:** FR-021  
+**Priority:** P1  
+**Method:** Integration tests with a scripted bus and a stub terminal.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-019.1 | `runner run --interactive`. | Effective `interactive=true` recorded in `inputs.normalized.json` and `STAGE_INSTRUCTION` metadata. |
+| ATP-019.2 | Effective-value resolution matrix (CLI flag vs `interactive` input). | CLI flag and input combine to the documented effective value. |
+| ATP-019.3 | Interactive run startup. | Runner joins the scope as `human` and starts the interface before stage waiting. |
+| ATP-019.4 | `human` and quorum/completion. | `human` is excluded from the `AGENT_READY` quorum and from default stage completion unless explicitly named. |
+| ATP-019.5 | Live event rendering. | Bus events render with timestamp, type, source, dest, body; `dest=human` events are visually distinguished; new events appear without refresh. |
+| ATP-019.6 | Inbox membership. | Inbox lists only pending `dest=human` events; broadcasts are excluded; dismiss is local-only and emits no event. |
+| ATP-019.7 | Reply. | Reply emits `source=human`, `dest=` original sender, `metadata.reply_to_seq`; supported types include `ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`; failed send preserves the draft. |
+| ATP-019.8 | Compose. | Single/multiple/broadcast targets supported; duplicate recipients de-duplicated; unknown recipient rejected with zero events emitted. |
+| ATP-019.9 | Lifecycle. | Clean exit on `WORKFLOW_COMPLETE` and `WORKFLOW_ABORT`; idle session does not block completion; bus loss is a fatal run error. |
+
+### ATP-020: Self-contained runner bootstrap
+
+**References:** FR-022  
+**Priority:** P1  
+**Method:** Unit tests on `render_bootstrap()` and file inspection.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-020.1 | Render with no `extra_prompt`. | Output names the bus-wait loop, `STAGE_INSTRUCTION` metadata keys, `STAGE_COMPLETE`/`STAGE_FAILED`, permission, `WORKFLOW_COMPLETE`/abort, and secrets. |
+| ATP-020.2 | Render with an `extra_prompt`. | Runner content appears before the workflow content. |
+| ATP-020.3 | Separator/heading. | The `---` separator and `## Workflow-specific instructions` heading appear exactly once, immediately before the workflow content. |
+| ATP-020.4 | No `extra_prompt`. | No separator or transition heading is emitted. |
+| ATP-020.5 | Workflow bootstrap line budget. | Total across the six `code-update` bootstrap files is ≤ 293 lines. |
+| ATP-020.6 | Backward compatibility. | A workflow bootstrap that duplicates runner-provided instructions still renders and runs without error. |
+
+### ATP-021: PROGRESS broadcast events
+
+**References:** FR-023  
+**Priority:** P0  
+**Method:** Integration tests with a stub bus.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-021.1 | `PROGRESS` only, no completion event. | Stage does not complete; it times out (PROGRESS satisfies no criterion). |
+| ATP-021.2 | `PROGRESS` then `STAGE_COMPLETE`. | Stage completes normally; PROGRESS did not interfere. |
+| ATP-021.3 | Active-stage `PROGRESS` received. | Logged at INFO with agent, stage id, `task`, and `progress`. |
+| ATP-021.4 | Malformed `PROGRESS` metadata. | Logged without raising; stage processing continues. |
+| ATP-021.5 | Bootstrap content. | `agent-bootstrap.md` has a progress-reporting section; each `code-update` workflow bootstrap names a role-specific checkpoint. |
+
 ## 7. Requirement traceability matrix
 
 | Requirement | ATP coverage |
@@ -351,6 +398,9 @@ Use isolated temporary directories for all automated tests.
 | FR-018 | ATP-017 |
 | FR-019 | ATP-018 |
 | FR-020 | ATP-006 |
+| FR-021 | ATP-019 |
+| FR-022 | ATP-020 |
+| FR-023 | ATP-021 |
 
 ## 8. Suggested automation layers
 

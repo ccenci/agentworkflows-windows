@@ -286,3 +286,46 @@ Acceptance criteria:
 1. During the `AGENT_READY` collection loop, agent liveness is checked on each timeout-slice iteration.
 2. If any agent process has exited before emitting `AGENT_READY`, a `RuntimeError` is raised with the names of the dead agents.
 3. The error message is distinct from the `TimeoutError` raised when agents are alive but slow.
+
+---
+
+## FR-021: Interactive human collaboration mode
+
+The runner MUST support an interactive mode that lets a human join the run as a bus participant.
+
+Acceptance criteria:
+
+1. `runner run` accepts an `--interactive` flag; the effective value is resolved from the CLI flag or the `interactive` workflow input and is recorded in `inputs.normalized.json` and `STAGE_INSTRUCTION` metadata.
+2. In interactive mode the runner joins the run scope as the participant `human` and starts a terminal interface before stage waiting begins.
+3. The participant `human` is excluded from the `AGENT_READY` quorum and from default stage completion criteria unless explicitly named.
+4. The interface renders AgentBus events live (timestamp, type, source, destination, body) without manual refresh; events addressed to `human` are visually distinguishable.
+5. The interface presents an inbox of pending `dest=human` events and lets the human reply with at least `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`, emitted with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq` referencing the original event.
+6. The human MAY compose a new outbound event at any time to a single agent, multiple named agents, or broadcast; recipients are de-duplicated and unknown recipient names are rejected with no event emitted.
+7. The interface is non-blocking (it does not stall stage progression), exits cleanly on `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT`, and treats loss of the bus as a fatal run error.
+
+---
+
+## FR-022: Self-contained runner bootstrap
+
+The runner MUST provide a self-contained, generic agent bootstrap so workflow prompts carry only workflow-specific guidance.
+
+Acceptance criteria:
+
+1. `runner/prompts/agent-bootstrap.md` is self-contained: an agent receiving only the runner bootstrap knows how to block on the bus, read `STAGE_INSTRUCTION` metadata, emit events (including `STAGE_COMPLETE`/`STAGE_FAILED`), respect its permission, handle secrets, and terminate on `WORKFLOW_COMPLETE`/`WORKFLOW_ABORT`.
+2. `render_bootstrap()` renders the runner bootstrap first, then appends any workflow `bootstrap_prompt_file` content after a separator and a `## Workflow-specific instructions` heading.
+3. The `bootstrap_prompt_file` mechanism and append ordering are unchanged; a missing or unreadable file still fails through the existing explicit error path.
+4. Workflows that still repeat runner-provided instructions continue to render and run without error (backward compatible).
+
+---
+
+## FR-023: PROGRESS broadcast events
+
+Agents SHOULD emit `PROGRESS` broadcast events during long-running tasks, and the runner MUST treat them as informational only.
+
+Acceptance criteria:
+
+1. `runner/prompts/agent-bootstrap.md` contains a progress-reporting section instructing agents to emit a `PROGRESS` broadcast when a task will take more than a couple of minutes, plus follow-up events at natural checkpoints, and to omit `PROGRESS` for trivial work.
+2. Each `PROGRESS` event carries `metadata.stage_id`, `metadata.task`, and `metadata.progress` (a human-readable indicator, quantitative where possible); the body stays brief.
+3. `PROGRESS` events are fire-and-forget broadcasts (no `dest`); agents do not wait for acknowledgement.
+4. The stage runner logs active-stage `PROGRESS` events at INFO level and never lets them satisfy an event or file completion criterion; malformed `PROGRESS` metadata does not abort stage processing.
+5. In interactive mode `PROGRESS` events appear in the human's event feed.
