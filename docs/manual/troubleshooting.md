@@ -10,7 +10,7 @@ Use this page when a run fails or behaves unexpectedly.
 | `BusUnavailable: agent-bus socket did not appear` | The `agent-bus serve` subprocess failed to start or the socket took more than 10 s to appear. | Check `{run_dir}/bus/server.log` for startup errors. Common causes: another process holds the socket, workspace not writable. |
 | `TimeoutError: agents did not report ready: ['reviewer']` | One or more agents did not emit `AGENT_READY` within `defaults.agent_ready_timeout_seconds`. | Check `agents/{name}/stderr.log` and `agents/{name}/stdout.log`. The agent may have crashed, rejected the bootstrap prompt, or timed out itself. Increase `agent_ready_timeout_seconds` if the model startup is slow. |
 | `RuntimeError: agents exited before ready: ['reviewer']` | An agent process exited before emitting `AGENT_READY`. | Check `agents/{name}/stderr.log` for the exit reason. Common causes: bad `command` path, missing executable, or environment misconfiguration. |
-| `RuntimeError: stage {id} failed: timeout after {N}s` | The stage did not satisfy all completion criteria within `timeout_seconds`. | Check which criteria were not met. Run `cat bus/storage/*.jsonl` to see which events arrived. Check whether the required output files exist under `stages/{id}/outputs/`. Increase `timeout_seconds` or investigate agent behaviour. |
+| `RuntimeError: stage {id} failed: timeout after {N}s` | The stage did not satisfy all completion criteria within `timeout_seconds`. | Check which criteria were not met. Run `cat bus/storage/*.jsonl` to see which events arrived — including `PROGRESS` events, which show whether the agent was still advancing or went silent. Check whether the required output files exist under `stages/{id}/outputs/`. Increase `timeout_seconds` or investigate agent behaviour. |
 | `RuntimeError: stage {id} failed: agent {name} reported STAGE_FAILED` | An agent emitted `STAGE_FAILED`. | Check the `STAGE_FAILED` event body in the bus log (`bus/storage/*.jsonl`) and `agents/{name}/stdout.log` for the reason. |
 | `RuntimeError: required artifact missing: {name}` | A file declared in `artifacts` with `required: true` was not produced. | Check whether the responsible agent wrote the file to `outputs_dir`. Verify the `path` in the artifact declaration matches where the agent wrote the file (both are relative to the run directory). |
 | `WorkflowError: … schema validation failed` | The workflow YAML does not conform to the schema. | Run `runner validate workflow.yaml` for the exact field path and error message. Fix the field and re-validate. |
@@ -43,6 +43,18 @@ cat {run_dir}/stages/{stage-id}/instructions/{agent-name}.md
 # 6. Check what files the agent produced
 ls -la {run_dir}/stages/{stage-id}/outputs/
 ```
+
+## Telling slow progress from a silent failure
+
+When a stage is taking a long time, `PROGRESS` events tell you whether the responsible agent is still working or has gone silent. Agents emit `PROGRESS` broadcasts at natural checkpoints during long tasks (each event carries `metadata.task` and `metadata.progress`). The runner logs them at INFO level and, in interactive mode, shows them in the live event feed.
+
+```bash
+# Show the PROGRESS events for a run, newest last
+grep '"type": "PROGRESS"' {run_dir}/bus/storage/*.jsonl | python -m json.tool
+```
+
+- **Recent `PROGRESS` events** with an advancing indicator (`3 of 7`, then `5 of 7`): the agent is working; consider raising `timeout_seconds`.
+- **No `PROGRESS` for a long time** before the timeout: the agent may be stuck or have crashed. Check `agents/{name}/stdout.log` and `stderr.log`.
 
 ## Bus server did not start
 

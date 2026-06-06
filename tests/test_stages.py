@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
-from runner.stages import EventCriterionState, _expand_event_sources
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from runner.bus import Event
+from runner.stages import EventCriterionState, StageRunner, _expand_event_sources
+from runner.workflow import AgentSpec, StageSpec, Workflow, WorkflowDefaults
 
 
 def test_event_criterion_satisfied_when_all_sources_seen():
@@ -25,3 +33,169 @@ def test_expand_event_sources_handles_string_and_list():
     assert _expand_event_sources({"type": "X", "source": "a"}) == ["a"]
     assert _expand_event_sources({"type": "X", "source": ["a", "b"]}) == ["a", "b"]
     assert _expand_event_sources({"type": "X"}) == []
+
+
+# ---------------------------------------------------------------------------
+# Helpers for StageRunner integration tests
+# ---------------------------------------------------------------------------
+
+
+def _make_event(seq: int, event_type: str, source: str, metadata: dict[str, Any] | None = None) -> Event:
+    return Event(
+        seq=seq,
+        timestamp="2000-01-01T00:00:00Z",
+        type=event_type,
+        source=source,
+        dest=None,
+        body="",
+        interrupt=False,
+        metadata=metadata or {},
+        scope="test",
+    )
+
+
+class _StubBus:
+    """Minimal BusClient stand-in for StageRunner tests (no subprocess)."""
+
+    def __init__(self, scripted: list[Event]) -> None:
+        self._queue = list(scripted)
+        self._seq = 100
+        self.emitted: list[Event] = []
+
+    def emit(
+        self,
+        event_type: str,
+        *,
+        source: str,
+        dest: str | None = None,
+        body: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        interrupt: bool = False,
+    ) -> Event:
+        ev = Event(
+            seq=self._seq,
+            timestamp="2000-01-01T00:00:00Z",
+            type=event_type,
+            source=source,
+            dest=dest,
+            body=body or "",
+            interrupt=interrupt,
+            metadata=metadata or {},
+            scope="test",
+        )
+        self._seq += 1
+        self.emitted.append(ev)
+        return ev
+
+    def wait(
+        self,
+        *,
+        after: int,
+        timeout: float | None = None,
+        types: Any = None,
+        source: str | None = None,
+        dest: str | None = None,
+    ) -> Event | None:
+        for ev in list(self._queue):
+            if ev.seq > after:
+                self._queue.remove(ev)
+                return ev
+        return None
+
+
+def _minimal_workflow(tmp_path: Path) -> Workflow:
+    agent = AgentSpec(
+        name="architect",
+        role="test",
+        permission="code_suggestion_allowed",
+        model={},
+        command=None,
+        bootstrap_prompt_file=None,
+        env={},
+    )
+    return Workflow(
+        name="test",
+        description="",
+        version="0.0.0",
+        inputs=[],
+        agents=[agent],
+        stages=[],
+        artifacts=[],
+        defaults=WorkflowDefaults(),
+        source_path=tmp_path / "workflow.yaml",
+        raw={},
+    )
+
+
+def _minimal_stage(timeout_seconds: int = 2) -> StageSpec:
+    return StageSpec(
+        id="test-stage",
+        description="",
+        agents=["architect"],
+        instructions={},
+        timeout_seconds=timeout_seconds,
+        completion_events=[],
+        completion_files=[],
+    )
+
+
+# ---------------------------------------------------------------------------
+# PROGRESS non-completion tests
+# ---------------------------------------------------------------------------
+
+
+def test_progress_does_not_satisfy_completion(tmp_path: Path) -> None:
+    """A PROGRESS event alone must not complete the stage; it should time out."""
+    progress = _make_event(
+        200,
+        "PROGRESS",
+        "architect",
+        {"stage_id": "test-stage", "task": "writing", "progress": "1 of 3 sections"},
+    )
+    bus = _StubBus([progress])
+    runner = StageRunner(run_dir=tmp_path, bus=bus)
+    wf = _minimal_workflow(tmp_path)
+    stage = _minimal_stage(timeout_seconds=1)
+
+    result, _ = runner.run(
+        workflow=wf,
+        stage=stage,
+        inputs={},
+        cursor_after=0,
+        wait_slice_seconds=0.2,
+    )
+
+    assert not result.ok
+    assert "timeout" in result.reason
+
+
+def test_progress_then_complete_completes(tmp_path: Path) -> None:
+    """PROGRESS followed by STAGE_COMPLETE must complete the stage successfully."""
+    progress = _make_event(
+        200,
+        "PROGRESS",
+        "architect",
+        {"stage_id": "test-stage", "task": "writing", "progress": "1 of 3 sections"},
+    )
+    complete = _make_event(
+        201,
+        "STAGE_COMPLETE",
+        "architect",
+        {"stage_id": "test-stage"},
+    )
+    bus = _StubBus([progress, complete])
+    runner = StageRunner(run_dir=tmp_path, bus=bus)
+    wf = _minimal_workflow(tmp_path)
+    stage = _minimal_stage(timeout_seconds=5)
+
+    result, _ = runner.run(
+        workflow=wf,
+        stage=stage,
+        inputs={},
+        cursor_after=0,
+        wait_slice_seconds=0.2,
+    )
+
+    assert result.ok
+    # Verify runner emitted STAGE_COMPLETE (last emitted event)
+    assert any(e.type == "STAGE_COMPLETE" and e.source == "runner" for e in bus.emitted)

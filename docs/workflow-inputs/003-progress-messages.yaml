@@ -1,0 +1,127 @@
+# Change request: agents should emit regular PROGRESS broadcast messages
+# during long-running tasks to keep other agents and the human informed.
+#
+# Run with:
+#   export COPILOT_PROVIDER_API_KEY="$(cat .copilot_provider_api_key)"
+#   runner run workflows/code-update/workflow.yaml \
+#     --input workflows/code-update/inputs.yaml --run-dir ./run
+
+change_request: |
+  Agents should regularly emit PROGRESS broadcast events during long-running
+  tasks so other agents and the human observer can track how work is advancing
+  without having to ask or wait for stage completion.
+
+  **The problem**
+
+  When an agent is working on a long-running task (writing a design document,
+  implementing code, writing tests, updating documentation), there is no
+  visibility into its progress until it finishes and emits STAGE_COMPLETE or
+  DRAFT_READY. Other agents sitting in their `agent-bus wait` loops have no
+  idea whether the agent is making steady progress, stuck, or has silently
+  failed. A human watching the bus sees only silence between the occasional
+  coordination events.
+
+  This creates several issues:
+
+  - **Blind waiting**: Reviewers (architect, tester, code-reviewer) have no
+    signal that the owner is still working. They may assume the agent has
+    crashed or is stuck.
+  - **No ETA awareness**: When a human is blocking on a stage, they have no
+    sense of how long to wait. "Is the implementer 10% done or 90% done?"
+  - **Silent failures**: If an agent is looping on a difficult subtask or
+    producing no useful output, nobody knows until the stage times out.
+  - **Poor observability**: The bus event log shows long gaps between events,
+    making it hard to diagnose slow runs after the fact.
+
+  **The solution**
+
+  Agents should emit periodic PROGRESS broadcast events during any task that
+  takes more than a few seconds. These are lightweight, fire-and-forget
+  broadcasts — they do not require a response and do not change stage state.
+
+  A PROGRESS event should include:
+
+  - `type`: "PROGRESS"
+  - `source`: the agent name
+  - `metadata.stage_id`: the current stage
+  - `metadata.task`: a short description of what the agent is doing
+  - `metadata.progress`: a human-readable progress string
+    (e.g., "15 out of 86 test cases implemented",
+     "writing section 3: error handling", "6 of 12 files modified")
+  - `body`: optional free-form detail
+
+  Examples:
+
+  ```
+  Tester:    "15 out of 86 test cases implemented"
+  Implementer: "6 of 12 files modified — working on stages.py"
+  Architect: "writing section 3: bus integration design"
+  Documenter: "updating cli-reference.md — 2 of 5 pages done"
+  ```
+
+  **What to change**
+
+  1. **runner/prompts/agent-bootstrap.md** — Add a "Progress reporting" section
+     that instructs all agents to:
+
+     - Emit a PROGRESS broadcast event whenever they begin a task that will
+       take more than a couple of minutes.
+     - Emit follow-up PROGRESS events at natural checkpoints (e.g., after
+       completing a subsection, finishing a file, or reaching a milestone).
+     - Include a quantitative progress indicator when possible
+       ("X out of Y items done", "section N of M").
+     - Keep PROGRESS events brief — one line in the body, structured detail
+       in metadata.
+     - Do NOT emit PROGRESS for trivial tasks (single file reads, short
+       clarifications). Only for substantive work.
+     - PROGRESS events are broadcast (no dest) and do not require a response.
+     - PROGRESS events do not affect stage completion criteria.
+
+  2. **Workflow bootstrap files** — Update the coordination protocol sections
+     in each agent's bootstrap to mention progress reporting at the
+     workflow-specific level. For example, the tester's bootstrap should say
+     "While writing the test plan, emit PROGRESS events with the count of
+     test cases completed." The implementer should report file-by-file
+     progress. The architect should report section-by-section progress.
+
+  3. **runner/stages.py** — When the runner receives a PROGRESS event during
+     stage monitoring, it should log it (at INFO level) so it appears in the
+     run logs. In interactive mode, the runner should display PROGRESS events
+     to the human (e.g., as a brief status line). The stage state machine
+     should NOT treat PROGRESS as satisfying any completion criterion.
+
+  4. **Documentation** — Update `docs/manual/agent-guide.md` to document the
+     PROGRESS event type and when agents should emit it. Update the quickstart
+     or troubleshooting guide to mention that PROGRESS events help diagnose
+     slow or stuck stages.
+
+  **Constraints**
+
+  - PROGRESS events must not block the agent. They are fire-and-forget
+    broadcasts — the agent should not wait for acknowledgment.
+  - PROGRESS events must not count toward stage completion. They are purely
+    informational.
+  - The runner should tolerate PROGRESS events gracefully even if it does not
+    yet have interactive display support (i.e., logging is the minimum).
+  - Keep the runner generic: the progress reporting instruction in
+    agent-bootstrap.md applies to any workflow.
+  - Do not add a new CLI flag or workflow input for this feature. Progress
+    reporting is always on; agents decide the frequency based on task length.
+
+  **Acceptance criteria**
+
+  - The runner's agent-bootstrap.md contains a "Progress reporting" section
+    that instructs agents to emit PROGRESS broadcasts during long-running tasks.
+  - Each workflow bootstrap file's coordination protocols mention progress
+    reporting at natural checkpoints for that agent's work.
+  - The stage runner logs PROGRESS events at INFO level and does not treat
+    them as completion criteria.
+  - PROGRESS events include metadata with stage_id, task description, and a
+    progress string.
+  - Existing tests pass; add a test that verifies PROGRESS events do not
+    satisfy stage completion criteria.
+  - Agent guide documentation explains the PROGRESS event type.
+
+scope_hint: "runner/prompts/agent-bootstrap.md, runner/stages.py, workflows/code-update/prompts/*-bootstrap.md, docs/manual/agent-guide.md, tests/test_stages.py"
+
+interactive: true

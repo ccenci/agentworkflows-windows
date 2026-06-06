@@ -46,6 +46,7 @@ _TYPE_COLORS: dict[str, str] = {
     "WORKFLOW_COMPLETE": "\033[32m",
     "STAGE_COMPLETE":    "\033[32m",
     "STAGE_INSTRUCTION": "\033[36m",   # cyan
+    "PROGRESS":          "\033[90m",   # bright black / grey, de-emphasised status
 }
 _HUMAN_COLOR = "\033[35m"              # magenta for human-directed traffic
 _DEFAULT_COLOR = "\033[37m"            # light grey

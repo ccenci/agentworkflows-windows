@@ -63,6 +63,33 @@ If you ever do exit early, a supervisor re-launches you (with full memory) when
 the next message for you arrives — but prefer to stay blocked on the bus
 yourself rather than relying on that.
 
+## Progress reporting
+
+When you start a substantive task that will take more than a couple of minutes
+(writing a design or test plan, implementing code, updating documentation),
+emit a `PROGRESS` broadcast so other agents and any human observer can see that
+you are advancing.
+
+- Emit a first `PROGRESS` when you begin the task, and follow-up `PROGRESS`
+  events at natural checkpoints (after a subsection, a finished file, or a
+  milestone).
+- Prefer a quantitative indicator: "X of Y items done", "section N of M".
+- `PROGRESS` is a broadcast (no `--dest`) and is fire-and-forget: never wait
+  for an acknowledgment and never block on it.
+- Do NOT emit `PROGRESS` for trivial work (a single file read, a short
+  clarification reply). Only for substantive work.
+- Keep the body to one line; put the structured detail in metadata.
+
+```bash
+agent-bus emit {scope} PROGRESS --source '{agent_name}' \
+  --body 'Optional one-line detail.' \
+  --metadata '{"stage_id":"<id>","task":"<short task>","progress":"<e.g. 3 of 7 sections>"}' \
+  --socket '{bus_socket}'
+```
+
+`PROGRESS` events are informational only: they never count toward stage
+completion and never require a response.
+
 ## Termination
 
 Stop permanently only on `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT`/`ABORT`

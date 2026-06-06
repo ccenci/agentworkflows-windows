@@ -27,6 +27,11 @@ design, then run the human review gate before closing:
 3. On `REJECT`: incorporate comments into `design.md`, then return to step 2.
 4. On `APPROVE` (or non-interactive): emit `STAGE_COMPLETE`.
 
+## Progress reporting
+
+While writing or revising `design.md`, emit `PROGRESS` section by section —
+e.g. `"section 3 of 7: module map"`.
+
 ## Hard constraints
 
 - Never modify files outside `docs/designs/` and `{outputs_dir}/`.

@@ -42,6 +42,11 @@ achieve — but never write the code. Your permission is `review_only`.
      --socket "$AGENTIC_BUS_SOCKET"
    ```
 
+## Progress reporting
+
+While reviewing, emit `PROGRESS` as you work through the changed files —
+e.g. `"reviewed 3 of 8 changed files"`.
+
 ## Hard constraints
 
 - Comments only — never emit code, snippets, diffs, or file edits.

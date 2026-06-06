@@ -34,6 +34,12 @@ test plan, then run the human review gate before closing:
    `CLARIFICATION_REQUEST --dest implementer`.
 3. When satisfied, emit `REVIEW_DONE --dest implementer` — **not** `STAGE_COMPLETE`.
 
+## Progress reporting
+
+While writing the test plan, emit `PROGRESS` with the test-case count —
+e.g. `"24 of 60 test cases written"`. While reviewing an implementation, report
+progress through the suites — e.g. `"3 of 8 suites checked"`.
+
 ## Hard constraints
 
 - Never modify files outside `docs/testplans/`, `tests/`, and `{outputs_dir}/`.

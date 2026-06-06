@@ -122,6 +122,24 @@ A `STAGE_FAILED` event causes the runner to abort the run immediately — no sub
 
 Return to step 2 to wait for the next `STAGE_INSTRUCTION`.
 
+## Progress reporting
+
+When you begin a substantive task that will take more than a couple of minutes (writing a design or test plan, implementing code, updating documentation), emit a `PROGRESS` broadcast so other agents and any human observer can see that you are advancing:
+
+```bash
+agent-bus emit "$AGENTIC_SCOPE" PROGRESS \
+  --source "$AGENTIC_AGENT_NAME" \
+  --body 'Optional one-line detail.' \
+  --metadata "{\"stage_id\":\"$stage_id\",\"task\":\"writing error-handling section\",\"progress\":\"3 of 7 sections\"}" \
+  --socket "$AGENTIC_BUS_SOCKET"
+```
+
+- Emit a first `PROGRESS` when you start, then follow-ups at natural checkpoints (a finished subsection, file, or milestone). Prefer a quantitative indicator (`X of Y`, `section N of M`).
+- Every `PROGRESS` event carries `metadata.stage_id`, `metadata.task`, and `metadata.progress`. Keep `body` to one line.
+- `PROGRESS` is a broadcast (no `--dest`) and fire-and-forget: never wait for an acknowledgement and never block on it.
+- Do **not** emit `PROGRESS` for trivial work (a single file read, a short clarification). Only for substantive work.
+- `PROGRESS` is informational only: the runner logs it at INFO level and surfaces it in interactive mode, but it never counts toward stage completion and never requires a response.
+
 ## Termination
 
 When you receive `WORKFLOW_COMPLETE` or any event with `interrupt: true` (including `WORKFLOW_ABORT`), stop processing and exit cleanly.
@@ -149,6 +167,7 @@ All events use the AgentBus scope `{workflow.name}.{run_id}`.
 | `STAGE_INSTRUCTION` | runner | directed to agent | Delivers the stage prompt to each participating agent. |
 | `STAGE_COMPLETE` | agent or runner | broadcast | Agent signals completion; runner echoes when all criteria pass. |
 | `STAGE_FAILED` | agent | broadcast | Agent signals unrecoverable failure for the stage. |
+| `PROGRESS` | agent | broadcast | Periodic status during a long-running task. Informational only; never counts toward completion. |
 | `WORKFLOW_COMPLETE` | runner | broadcast | All stages and artifact checks passed. |
 | `WORKFLOW_ABORT` | runner | broadcast, interrupt | Run aborted due to stage failure, timeout, or unhandled exception. |
 

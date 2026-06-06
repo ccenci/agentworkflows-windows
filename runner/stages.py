@@ -185,6 +185,17 @@ class StageRunner:
                     cursor_after,
                 )
 
+            if event.type == "PROGRESS":
+                meta = event.metadata or {}
+                LOG.info(
+                    "stage %s: PROGRESS from %s — task=%r progress=%r",
+                    stage.id,
+                    event.source,
+                    meta.get("task", "?"),
+                    meta.get("progress", "?"),
+                )
+                continue
+
             for state in event_states:
                 if event.type != state.type:
                     continue

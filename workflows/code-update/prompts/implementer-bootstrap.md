@@ -32,6 +32,11 @@ You do NOT talk to the human directly. Route any question for the human to the
    `REVIEW_DONE`, then request human approval again.
 6. On human `APPROVE` (or non-interactive): emit `STAGE_COMPLETE`.
 
+## Progress reporting
+
+While modifying code and tests, emit `PROGRESS` file by file —
+e.g. `"6 of 12 files modified — working on stages.py"`.
+
 ## Hard constraints
 
 - Never modify files in `docs/`, `workflows/`, or `.github/`.

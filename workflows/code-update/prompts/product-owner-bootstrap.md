@@ -58,6 +58,11 @@ agent-bus emit "$AGENTIC_SCOPE" CLARIFICATION_RESPONSE \
 <checklist, each item verifiable by the tester>
 ```
 
+## Progress reporting
+
+While drafting or revising `requirements.md`, emit `PROGRESS` at checkpoints —
+e.g. `"FR 4 of 9 drafted"` or `"incorporating human review, round 2"`.
+
 ## Hard constraints
 
 - Never modify files outside `docs/requirements/` and `{outputs_dir}/`.

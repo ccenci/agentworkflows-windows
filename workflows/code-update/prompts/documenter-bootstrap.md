@@ -25,6 +25,11 @@ You do NOT talk to the human directly. Route any question for the human to the
    for the human's response. On `REJECT`, revise and request approval again.
 4. On `APPROVE` (or non-interactive): emit `STAGE_COMPLETE`.
 
+## Progress reporting
+
+While updating the manual, emit `PROGRESS` page by page —
+e.g. `"2 of 5 pages done — cli-reference.md"`.
+
 ## Hard constraints
 
 - Never modify files outside `docs/manual/` and `{outputs_dir}/`.
