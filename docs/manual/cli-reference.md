@@ -17,6 +17,7 @@ runner run WORKFLOW_PATH [OPTIONS]
 | `--run-dir`, `-r` | no | `./run` | Directory for all run output. Created if it does not exist. |
 | `--dry-run` | no | `false` | Validate, normalise inputs, and render bootstrap prompts without starting the bus or agents. |
 | `--interactive` | no | `false` | Join the bus as participant `human` and open the interactive mail-reader UI. Requires a TTY. See [Interactive mode](#interactive-mode). |
+| `--resume` | no | `false` | Reuse an existing `--run-dir`, skipping stages that already completed successfully. See [Resuming a halted run](#resuming-a-halted-run). |
 | `--log-level` | no | `info` | Runner log verbosity: `debug`, `info`, `warning`, `error`. |
 
 ### Exit codes
@@ -50,6 +51,37 @@ FAILED: RuntimeError: stage fetch-and-review failed: timeout after 300s
 ```bash
 runner run workflow.yaml --input inputs.yaml --run-dir ./dry-run --dry-run
 ```
+
+### Resuming a halted run
+
+If a run fails partway through — a stage times out, an agent crashes, or you abort
+it — you can finish it without redoing the stages that already succeeded. Re-issue
+the **same** command against the **same** `--run-dir`, adding `--resume`:
+
+```bash
+runner run workflow.yaml --input inputs.yaml --run-dir ./run --resume
+```
+
+The runner reads each stage's `stages/<id>/status.json` and skips every stage
+that reported `ok: true`, starting fresh from the first stage that did not
+complete. Skipped stages still appear in the new `summary.json` (with their
+original durations) so the final report is complete.
+
+Notes:
+
+- **Pass the original `WORKFLOW_PATH` and `--input`.** Stage prompt files are
+  resolved relative to the workflow file, so resume needs the same workflow
+  location, not the audit copy inside the run directory.
+- **Each resume gets a fresh `run_id`** (and therefore a fresh bus scope and a
+  new `bus/storage/<scope>.jsonl`). The previous attempt's event log is left in
+  place for audit; `summary.json` is overwritten to reflect the resumed run.
+- **Resume is stage-grained.** The first incomplete stage is re-run in full —
+  every agent in that stage receives a fresh `STAGE_INSTRUCTION` and redoes its
+  work, reading prior stages' outputs from the run directory. Agents are
+  stateless across attempts, so a partially-finished stage is restarted, not
+  continued mid-step.
+- **Add `--resume` to a fresh directory** and it behaves like a normal run
+  (nothing to skip).
 
 ### Interactive mode
 
@@ -126,6 +158,9 @@ runner run workflow.yaml --input inputs.yaml --run-dir /runs/pr-1234
 
 # Interactive run: join the bus as 'human' and open the mail-reader UI
 runner run workflow.yaml --input inputs.yaml --interactive
+
+# Resume a halted run, skipping stages that already completed
+runner run workflow.yaml --input inputs.yaml --run-dir /runs/pr-1234 --resume
 
 # Dry run with debug logging
 runner run workflow.yaml --input inputs.yaml --dry-run --log-level debug

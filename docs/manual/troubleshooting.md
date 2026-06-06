@@ -56,6 +56,30 @@ grep '"type": "PROGRESS"' {run_dir}/bus/storage/*.jsonl | python -m json.tool
 - **Recent `PROGRESS` events** with an advancing indicator (`3 of 7`, then `5 of 7`): the agent is working; consider raising `timeout_seconds`.
 - **No `PROGRESS` for a long time** before the timeout: the agent may be stuck or have crashed. Check `agents/{name}/stdout.log` and `stderr.log`.
 
+## Resuming a run that failed partway through
+
+When a run fails after one or more stages already succeeded, you do not have to
+start over. Re-issue the original command against the same `--run-dir` with
+`--resume`:
+
+```bash
+runner run workflow.yaml --input inputs.yaml --run-dir ./run --resume
+```
+
+The runner skips every stage whose `stages/<id>/status.json` reports `ok: true`
+and continues from the first stage that did not complete. Before resuming:
+
+1. Confirm which stage failed: `cat {run_dir}/summary.md`.
+2. Fix the cause (raise a stage `timeout_seconds`, correct a model/API key, etc.).
+3. Resume. The first incomplete stage is re-run in full — its agents redo their
+   work from the prior stages' outputs. Stages already marked `ok` are not
+   repeated.
+
+Pass the same `WORKFLOW_PATH` and `--input` you used originally; resume resolves
+stage prompt files relative to the workflow file, not the audit copy in the run
+directory. Each resume attempt records a new `run_id` and a new
+`bus/storage/<scope>.jsonl`, leaving the failed attempt's event log intact.
+
 ## Bus server did not start
 
 Check `{run_dir}/bus/server.log` first:

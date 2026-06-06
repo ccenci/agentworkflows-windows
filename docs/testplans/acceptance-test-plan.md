@@ -17,7 +17,7 @@ This plan defines acceptance validation for the agentic workflow runner MVP. The
 | Source | Coverage |
 | --- | --- |
 | `docs/requirements/product-overview.md` | Product vision, users, core concepts, MVP boundaries. |
-| `docs/requirements/functional-requirements.md` | FR-001 through FR-023. |
+| `docs/requirements/functional-requirements.md` | FR-001 through FR-024. |
 | `docs/designs/arch-overview.md` | Module map, run lifecycle, stage state machine, agent lifecycle, concurrency model, progress reporting, interactive mode, bootstrap composition. |
 
 ## 3. Quality gates
@@ -374,6 +374,21 @@ Use isolated temporary directories for all automated tests.
 | ATP-021.4 | Malformed `PROGRESS` metadata. | Logged without raising; stage processing continues. |
 | ATP-021.5 | Bootstrap content. | `agent-bootstrap.md` has a progress-reporting section; each `code-update` workflow bootstrap names a role-specific checkpoint. |
 
+### ATP-022: Resume a halted run
+
+**References:** FR-024  
+**Priority:** P1  
+**Method:** Unit tests on `_load_completed_stages()`; integration tests on `execute()` with a fake bus and patched stage runner; CLI tests.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-022.1 | `status.json` files with mixed `ok` values. | `_load_completed_stages` returns only the `ok: true` stage ids. |
+| ATP-022.2 | Missing or malformed `status.json`. | Treated as not-completed; no error raised. |
+| ATP-022.3 | `execute(resume=True)` with one completed stage. | The completed stage is not dispatched; remaining stages run; result lists every stage. |
+| ATP-022.4 | `execute(resume=False)` with a completed `status.json`. | All stages run; `status.json` is ignored without `--resume`. |
+| ATP-022.5 | `--resume` on a directory with nothing completed. | Behaves like a normal run (all stages dispatched). |
+| ATP-022.6 | CLI wiring. | `runner run --resume` forwards `resume=True` to `execute()`; the default is `False`. |
+
 ## 7. Requirement traceability matrix
 
 | Requirement | ATP coverage |
@@ -401,6 +416,7 @@ Use isolated temporary directories for all automated tests.
 | FR-021 | ATP-019 |
 | FR-022 | ATP-020 |
 | FR-023 | ATP-021 |
+| FR-024 | ATP-022 |
 
 ## 8. Suggested automation layers
 

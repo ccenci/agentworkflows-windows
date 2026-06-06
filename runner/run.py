@@ -83,6 +83,26 @@ def _stage_order(workflow: Workflow) -> list[str]:
     return [s.id for s in workflow.stages]
 
 
+def _load_completed_stages(run_dir: Path, stage_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Return {stage_id: status} for stages whose status.json reports ok == True.
+
+    Used by resume to skip stages that already finished successfully in a prior
+    run attempt against the same run directory.
+    """
+    completed: dict[str, dict[str, Any]] = {}
+    for sid in stage_ids:
+        status_path = run_dir / "stages" / sid / "status.json"
+        if not status_path.exists():
+            continue
+        try:
+            data = json.loads(status_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        if isinstance(data, dict) and data.get("ok") is True:
+            completed[sid] = data
+    return completed
+
+
 def execute(
     *,
     workflow_path: Path,
@@ -90,6 +110,7 @@ def execute(
     run_dir: Path,
     dry_run: bool = False,
     interactive: bool = False,
+    resume: bool = False,
 ) -> RunResult:
     workflow = load_workflow(workflow_path)
     inputs = normalize_inputs(workflow, _load_inputs_file(inputs_path))
@@ -127,6 +148,16 @@ def execute(
 
     stage_order = _stage_order(workflow)
     stage_by_id = {s.id: s for s in workflow.stages}
+    completed_stages = _load_completed_stages(run_dir, stage_order) if resume else {}
+    if resume:
+        if completed_stages:
+            LOG.info(
+                "resume: skipping %d already-completed stage(s): %s",
+                len(completed_stages),
+                ", ".join(sid for sid in stage_order if sid in completed_stages),
+            )
+        else:
+            LOG.info("resume: no completed stages found in %s; running from the start", run_dir)
 
     def _orchestrate() -> None:
         """Orchestration pipeline. Modifies result in place. Raises on failure."""
@@ -181,6 +212,19 @@ def execute(
         stage_runner = StageRunner(run_dir=run_dir, bus=bus)
         for sid in stage_order:
             stage = stage_by_id[sid]
+            if sid in completed_stages:
+                prior = completed_stages[sid]
+                LOG.info("stage %s: already complete — skipping (resume)", sid)
+                result.stages.append(
+                    StageOutcome(
+                        id=sid,
+                        ok=True,
+                        reason=prior.get("reason", "ok"),
+                        started_at=float(prior.get("started_at", 0.0) or 0.0),
+                        ended_at=float(prior.get("ended_at", 0.0) or 0.0),
+                    )
+                )
+                continue
             started_at = time.time()
             outcome, cursor_after = stage_runner.run(
                 workflow=workflow,

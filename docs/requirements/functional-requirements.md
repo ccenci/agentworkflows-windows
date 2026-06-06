@@ -329,3 +329,18 @@ Acceptance criteria:
 3. `PROGRESS` events are fire-and-forget broadcasts (no `dest`); agents do not wait for acknowledgement.
 4. The stage runner logs active-stage `PROGRESS` events at INFO level and never lets them satisfy an event or file completion criterion; malformed `PROGRESS` metadata does not abort stage processing.
 5. In interactive mode `PROGRESS` events appear in the human's event feed.
+
+---
+
+## FR-024: Resume a halted run
+
+The runner MUST be able to resume a halted run, skipping stages that already completed successfully.
+
+Acceptance criteria:
+
+1. `runner run` accepts a `--resume` flag that reuses the supplied `--run-dir` instead of requiring a clean directory.
+2. With `--resume`, a stage whose `stages/<id>/status.json` reports `ok: true` is skipped and not re-dispatched; the run continues from the first stage that did not complete.
+3. Skipped stages appear in the resumed run's `summary.json`/`summary.md` with their original recorded durations, so the final report covers every stage.
+4. The first incomplete stage is re-run in full: each of its agents receives a fresh `STAGE_INSTRUCTION` and reads prior stages' outputs from the run directory.
+5. Each resume attempt uses a fresh `run_id` and bus scope; the prior attempt's `bus/storage/<scope>.jsonl` event log is preserved.
+6. `--resume` against a directory with no completed stages behaves like a normal run (nothing is skipped); a malformed or missing `status.json` is treated as "not completed".

@@ -29,6 +29,13 @@ def run(
     interactive: Annotated[
         bool, typer.Option("--interactive", help="Join the bus as 'human' and open the interactive mail-reader UI.")
     ] = False,
+    resume: Annotated[
+        bool,
+        typer.Option(
+            "--resume",
+            help="Reuse an existing run directory, skipping stages that already completed (status.json ok).",
+        ),
+    ] = False,
     log_level: Annotated[str, typer.Option("--log-level", help="Log verbosity.")] = "info",
 ) -> None:
     """Execute a workflow."""
@@ -42,6 +49,7 @@ def run(
         run_dir=run_dir,
         dry_run=dry_run,
         interactive=interactive,
+        resume=resume,
     )
     if result.ok:
         typer.echo(f"OK: run {result.run_id}")

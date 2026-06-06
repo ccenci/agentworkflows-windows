@@ -1,0 +1,124 @@
+# Change request: replace the select()-based interactive REPL with a proper
+# mail-reader-style TUI that separates message display from user input.
+#
+# Run with:
+#   export COPILOT_PROVIDER_API_KEY="$(cat .copilot_provider_api_key)"
+#   runner run workflows/code-update/workflow.yaml \
+#     --input workflows/code-update/inputs.yaml --run-dir ./run
+
+change_request: |
+  Replace the current interactive-mode REPL with a mail-reader-style TUI
+  that lets the human navigate bus messages with arrow keys, read them in
+  full, and reply — without the display corruption caused by mixing
+  streaming event output with input prompts.
+
+  **The problem**
+
+  The current interactive mode (`runner/interactive.py`) uses a
+  `select()`-based REPL: a background thread streams bus events to stdout
+  while the foreground thread is simultaneously waiting for a typed
+  command. When the user types `reply 0` and starts composing a reply,
+  incoming bus events print over the prompt lines, resulting in garbled
+  output and a prompt that re-appears repeatedly until something is
+  entered (see attached screenshot). This makes the interface unusable
+  during active workflow runs.
+
+  The specific bug causing the repeated prompt: `_prompt()` calls
+  `select()` in a loop, and on every iteration calls
+  `_drain_queue_and_render(redraw=label)`, which writes the prompt label
+  to stdout after each newly arrived event — regardless of whether the
+  cursor is at the start of a line. Any event arriving while the user is
+  composing body text causes the `> ` prompt to be printed again mid-line.
+
+  **The solution**
+
+  Replace `InteractiveSession` in `runner/interactive.py` with a
+  navigable TUI that cleanly separates the event display area from the
+  input area. The implementer should choose a suitable approach (curses,
+  urwid, textual, or any other library) that satisfies the requirements
+  below without introducing unnecessary complexity or violating the
+  no-hardcoded-secrets policy.
+
+  **Requirements**
+
+  1. **Unified message list** — All bus events (not only human-directed
+     ones) appear in a single scrollable list, newest events appended at
+     the bottom. The list updates in real time as new events arrive.
+
+  2. **Arrow-key navigation** — The user navigates the list with the up
+     and down arrow keys. The selected (highlighted) message can be
+     opened for full reading without typing any command.
+
+  3. **Message detail view** — Opening a message shows its full content:
+     sequence number, type, source, destination, timestamp, body, and
+     metadata. The user can scroll the body if it is long. Pressing `q`
+     or Escape returns to the list.
+
+  4. **Bold for human-directed messages** — Any event whose destination
+     is `human` is rendered in bold (or a clearly distinct style) in the
+     list, so the human can spot messages requiring attention at a glance.
+
+  5. **Full sequence numbers** — The sequence number of each event is
+     visible in the list (not truncated).
+
+  6. **Reply from the detail view** — When reading a message addressed to
+     the human, the user can press `r` to compose a reply. The reply
+     interface collects the event type and body (multi-line, blank line
+     to finish) and emits the event to the bus directed at the original
+     sender. No streaming events should corrupt the reply prompt while
+     the user is composing.
+
+  7. **Compose new messages** — The user can press `c` from the list view
+     to compose and send a new message to one or more agents or broadcast.
+
+  8. **Quit** — `q` from the list view aborts the run (same as current
+     behaviour).
+
+  9. **No regression on existing acceptance criteria** — All existing
+     acceptance criteria in the functional requirements for FR-020 (and
+     related interactive-mode FRs) must continue to pass after this
+     change.
+
+  **What to change**
+
+  - `runner/interactive.py` — Replace the `InteractiveSession`
+    implementation. The public lifecycle API (`start()`, `run()`,
+    `stop()`, `render_final()`) and constructor signature must remain
+    unchanged so `run.py` needs no edits. Internal helpers and the
+    `InboxItem` dataclass may be changed or removed as needed.
+
+  - `tests/test_interactive.py` — Update existing unit tests to match the
+    new implementation. Add exploratory test cases that exercise the reply
+    flow while events are arriving concurrently (the scenario that
+    triggered the repeated-prompt bug). These tests should catch
+    regressions of the bug root cause: the prompt must not be re-printed
+    as a side-effect of draining the event queue.
+
+  - `docs/manual/` — Update the interactive-mode section of any affected
+     manual pages to document the new keybindings and behaviour.
+
+  **Non-goals for this iteration**
+
+  - No GUI, web interface, or mouse support.
+  - No persistent session state between runs.
+  - No split-pane layout beyond what the chosen library makes trivial;
+    functionality over aesthetics.
+
+  **Testing guidance for the tester agent**
+
+  In addition to unit tests, add exploratory test cases (in
+  `tests/test_interactive.py` or a new `tests/test_interactive_tui.py`)
+  that cover:
+
+  - Navigating the list with arrow keys and opening a message.
+  - Pressing `r` to reply while a stream of concurrent events is being
+    enqueued; the prompt must not be duplicated or corrupted.
+  - Entering `:cancel` mid-reply and verifying the message remains
+    pending.
+  - Composing a broadcast message and verifying it is emitted.
+  - Verify that non-human-directed events appear in the list and are NOT
+    bold, while human-directed events ARE bold.
+
+scope_hint: runner/interactive.py, tests/test_interactive.py, docs/manual/
+
+interactive: true

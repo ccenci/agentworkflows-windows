@@ -263,3 +263,13 @@ The bootstrap delivered to each agent is composed from two parts so workflow aut
 - **Compatibility.** Ordering and the `bootstrap_prompt_file` mechanism are unchanged; a missing/unreadable file fails through the existing error path; workflows that still duplicate runner-provided instructions render and run without error.
 
 A `STAGE_FAILED` event from any agent raises `RuntimeError` inside `execute()`, which then follows the same abort path. This means a single agent failure always terminates the entire run.
+
+## 14. Resume (skipping completed stages)
+
+`runner run --resume` finishes a halted run without repeating work that already succeeded.
+
+- **Completion source of truth.** `_load_completed_stages()` reads each `stages/<id>/status.json`; a stage with `ok: true` is treated as done. Malformed or missing files mean "not completed".
+- **Skip in the stage loop.** `execute()` iterates stages in declaration order; a completed stage is appended to the result (preserving its original `started_at`/`ended_at`) and its `StageRunner.run()` is not called. The first non-completed stage onward runs normally.
+- **Stage granularity.** Resume restarts the first incomplete stage in full — agents are stateless across attempts and re-read prior stages' outputs from the run directory. There is no mid-stage continuation.
+- **Fresh identity per attempt.** Each resume generates a new `run_id`/scope, so the bus starts clean and writes a new `bus/storage/<scope>.jsonl`; earlier event logs remain for audit. `summary.json` is overwritten to describe the resumed run.
+- **Prompt resolution.** Resume reuses the original `workflow_path` and `--input`, so stage prompt files resolve relative to the workflow file (not the run-directory audit copy).

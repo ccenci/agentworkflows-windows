@@ -35,6 +35,10 @@ The scope file name is `{workflow.name}.{run_id}.jsonl`. You can inspect it dire
 cat bus/storage/{scope}.jsonl
 ```
 
+Each run — including each `--resume` attempt against the same run directory — uses
+a fresh `run_id` and therefore writes a separate `{scope}.jsonl` file. Earlier
+attempts' event logs are left in place so the full history is auditable.
+
 ## `agents/`
 
 One subdirectory per declared agent:
@@ -76,6 +80,11 @@ stages/
 ```
 
 `instructions/{agent}.md` contains the final rendered prompt that was sent to each agent as the `STAGE_INSTRUCTION` event body. Useful for debugging unexpected agent behaviour.
+
+`status.json` also drives `--resume`: when you re-run with `--resume` against the
+same run directory, every stage whose `status.json` reports `ok: true` is skipped
+and the run continues from the first stage that did not complete. See
+[Resuming a halted run](cli-reference.md#resuming-a-halted-run).
 
 Agents write output files under `outputs/`. File completion criteria (`completion.files`) reference paths relative to the run directory, so a file at `stages/review/outputs/findings.md` is declared as:
 
