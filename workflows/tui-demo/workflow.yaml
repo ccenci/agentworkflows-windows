@@ -1,0 +1,63 @@
+apiVersion: agentic.ciena.com/v1
+kind: Workflow
+metadata:
+  name: tui-demo
+  description: >
+    Three-agent demo workflow for repeatable, side-effect-free exploratory
+    TUI testing. Generates realistic bus traffic (PROGRESS, QUESTION,
+    REVIEW_REQUEST, inter-agent MESSAGE) without modifying any tracked files.
+  version: "0.1.0"
+
+inputs:
+  - name: topic
+    description: "Short topic or prompt for the demo scenario (any text is fine)."
+    required: false
+    default: "demonstrate the TUI"
+  - name: interactive
+    description: "Set true to enable the interactive operator console."
+    required: false
+    default: true
+
+agents:
+  - name: alpha
+    role: >
+      Coordinator: emits progress updates, asks the human a question, waits for
+      the answer, then signals completion.
+    permission: review_only
+    model:
+      name: gpt-5.4
+    bootstrap_prompt_file: prompts/alpha-bootstrap.md
+
+  - name: beta
+    role: >
+      Worker: emits progress updates, sends an inter-agent message to gamma,
+      then signals completion.
+    permission: review_only
+    model:
+      name: gpt-5.4
+    bootstrap_prompt_file: prompts/beta-bootstrap.md
+
+  - name: gamma
+    role: >
+      Reviewer: waits for a message from beta, asks the human for approval,
+      waits for the response, then signals completion.
+    permission: review_only
+    model:
+      name: gpt-5.4
+    bootstrap_prompt_file: prompts/gamma-bootstrap.md
+
+stages:
+  - id: tui-exercise
+    description: >
+      Single stage designed to exercise every TUI surface: bus table updates,
+      PROGRESS events, human-directed QUESTION and REVIEW_REQUEST, inter-agent
+      messages, agent status tracking, and log tailing.
+    agents:
+      - alpha
+      - beta
+      - gamma
+    instructions:
+      alpha: prompts/tui-exercise-alpha.md
+      beta: prompts/tui-exercise-beta.md
+      gamma: prompts/tui-exercise-gamma.md
+    timeout_seconds: 3600

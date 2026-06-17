@@ -1,0 +1,235 @@
+# Change request: improve the existing interactive TUI with a denser message
+# table, split-pane compose workflow, interrupt-capable compose, an agent view,
+# and interactive-mode behavior that does not time out on its own.
+#
+# Run with:
+#   export COPILOT_PROVIDER_API_KEY="$(cat .copilot_provider_api_key)"
+#   runner run workflows/code-update/workflow.yaml \
+#     --input workflows/code-update/inputs.yaml --run-dir ./run
+
+change_request: |
+  Improve the existing interactive-mode TUI so it behaves more like a usable
+  operator console during long workflow runs: the bus list should be a proper
+  table, reply/compose should preserve message context, compose should be able
+  to mark a message as interrupting, interactive mode should not time out on
+  its own, and the UI should expose agent status plus live log tailing.
+
+  **Why this is a follow-on, not a rewrite**
+
+  The current implementation already has a real TUI in `runner/interactive.py`
+  using `urwid`, with `LIST`, `DETAIL`, `REPLY`, and `COMPOSE` modes. This
+  request is about improving that existing TUI rather than replacing it again.
+
+  The current gaps are concrete:
+
+  - `list_lines()` renders a single formatted string per event rather than a
+    clearly aligned table.
+  - The body preview is capped at a fixed 60 characters instead of expanding
+    to the available terminal width.
+  - `_submit_compose()` returns to `Mode.LIST` after a successful reply,
+    which discards the message context the human was just reading.
+  - Compose has no way to mark an outgoing message as interrupting.
+  - `run.py` still applies `agent_ready_timeout_seconds` and each stage's
+    `timeout_seconds` even in interactive mode.
+  - The UI only shows bus traffic; it has no agent-centric view for checking
+    which agents look idle, alive, or stuck, and no quick way to tail
+    `agents/{name}/stdout.log` or `stderr.log` from inside the TUI.
+
+  **The solution**
+
+  Extend the current TUI to support two top-level views:
+
+  1. **Bus view** — the current event list/detail workflow, upgraded into a
+     real table with a split compose area.
+  2. **Agent view** — a new status-oriented view showing each agent's current
+     state and offering log tailing from within the interface.
+
+  Interactive mode should behave like an operator console: it stays open until
+  the user quits or the workflow completes. The runner may continue using a
+  short internal poll interval, but it must not fail an interactive run merely
+  because a ready-gate or stage deadline elapsed.
+
+  **Requirements**
+
+  1. **Bus list columns** — In bus view, the message list must show clear,
+     aligned columns for:
+     - sequence
+     - timestamp
+     - from
+     - to
+     - type
+     - body
+
+     The column headers should remain visible while the list is open.
+
+  2. **Width-aware body preview** — The body column must consume as much of
+     the remaining terminal width as possible after the fixed-width columns are
+     laid out. Do not hard-cap the preview to 60 characters. If the terminal
+     is resized, the preview width should adapt on the next render.
+
+  3. **Reply keeps message visible** — When the human presses `r` on a
+     human-directed message, the message detail must stay visible while the
+     reply is being composed. Prefer a split layout where the top half shows
+     the selected message and the bottom half becomes the compose pane.
+     Returning to the full inbox/list immediately after entering reply mode is
+     not acceptable.
+
+  4. **Compose pane** — The compose pane should support:
+     - reply mode (fixed recipient = original sender)
+     - new-message mode
+     - multi-line body entry
+     - `:cancel` to abort without sending
+     - a visible summary of who the message will go to and what type it is
+
+  5. **Interrupting messages** — While composing a new message or a reply,
+     the human must be able to mark the outbound event as interrupting. The
+     chosen representation should match the runner's existing event model
+     (for example, `metadata.interrupt: true`, or another existing canonical
+     representation if one already exists elsewhere in the codebase).
+     The compose UI must make this toggle visible before send, and tests must
+     verify that the emitted event carries the interrupt flag.
+
+  6. **Interactive mode has no explicit runner timeout** — When interactive
+     mode is enabled, the runner must not fail the run because of:
+     - `defaults.agent_ready_timeout_seconds`
+     - per-stage `timeout_seconds`
+
+     In interactive mode the human is the watchdog. The workflow should
+     continue waiting until one of these happens:
+     - the user quits
+     - the workflow completes normally
+     - a fatal infrastructure error occurs (for example bus failure)
+
+     Short internal polling intervals are still allowed; this requirement is
+     about removing runner-enforced deadlines, not about blocking forever in a
+     single syscall.
+
+  7. **Agent view** — Add a second top-level screen or tab that lists the
+     agents declared in the workflow and shows their current status. At a
+     minimum each row should include:
+     - agent name
+     - whether the process appears alive
+     - whether the agent has emitted `AGENT_READY`
+     - the latest meaningful event type seen from that agent
+     - the timestamp of the latest event
+     - a short status summary, such as latest `PROGRESS` text when available
+
+  8. **Tail logs from agent view** — From the agent view, the user must be
+     able to open a tailing view of `agents/{name}/stdout.log` and
+     `agents/{name}/stderr.log` for the selected agent. This can be a simple
+     read-only log screen inside the TUI; it does not need full shell-style
+     terminal emulation. The goal is fast diagnosis of stuck agents without
+     leaving interactive mode.
+
+  9. **Navigation** — The TUI must provide an explicit way to switch between
+     bus view and agent view (for example `b` for bus and `a` for agents, or
+     tabs). Keybindings should be shown in the header or footer.
+
+  10. **No regression of current functionality** — Existing bus-view behavior
+      must still work after the redesign:
+      - arrow-key navigation
+      - opening message detail
+      - replying to human-directed messages
+      - composing directed or broadcast messages
+      - bold or distinct styling for human-directed events
+
+    11. **Repeatable TUI test workflow** — Add a simple example workflow with
+      exactly three agents that is safe to run repeatedly against the same
+      repository checkout because it has no side effects on the repo itself.
+      The workflow may write normal run artifacts under the run directory, but
+      it must not modify tracked files in the workspace.
+
+      The purpose of this workflow is exploratory TUI testing, not product
+      output. It should generate enough realistic bus traffic to exercise:
+      - bus view updates
+      - human-directed messages
+      - reply flow
+      - compose flow
+      - progress updates
+      - agent status tracking
+      - log tailing
+
+      The three agents should behave deterministically enough that the tester
+      can run the same workflow repeatedly with the same inputs and get a
+      stable interactive scenario. They may coordinate, emit review requests,
+      ask the human a question, pause waiting for input, and write synthetic
+      artifacts under the run directory, but they must not edit repo files.
+
+  **What to change**
+
+  - `runner/interactive.py` — Extend the controller and TUI driver to support
+    table layout in bus view, split compose/detail rendering, an interrupt
+    toggle in compose, a new agent-status view, and log-tail rendering.
+
+  - `runner/run.py` — When `interactive_enabled` is true, do not enforce the
+    agent-ready deadline or stage timeout deadline. Preserve existing timeout
+    behavior for non-interactive runs.
+
+  - `runner/stages.py` — Allow stage monitoring to run without a deadline in
+    interactive mode while preserving the existing completion, failure, and
+    abort semantics.
+
+  - `runner/agents.py` and/or `runner/interactive.py` — Expose enough agent
+    runtime information for the TUI to show liveness and locate each agent's
+    stdout/stderr logs without duplicating path logic.
+
+  - `workflows/` — Add a small example workflow package for exploratory TUI
+    testing. It should declare three agents and prompts specifically designed
+    to produce realistic but side-effect-free coordination over AgentBus.
+    The agents should write only to stage `outputs_dir` and other run-local
+    artifact locations. Do not reuse `workflows/code-update/` for this;
+    create a separate workflow whose purpose is TUI testing.
+
+  - `tests/test_interactive.py` — Extend the controller and driver tests for:
+    - table-style list rendering
+    - width-aware body preview
+    - reply staying in detail/split mode after entering compose
+    - successful reply preserving or restoring the correct detail context
+    - interrupt toggle propagation into emitted metadata
+    - switching between bus and agent views
+    - opening a selected agent's stdout/stderr tail view
+
+  - `tests/test_run_interactive.py` and/or `tests/test_stages.py` — Add tests
+    proving that interactive mode does not fail due to agent-ready or stage
+    timeout deadlines.
+
+  - `docs/manual/cli-reference.md`, `docs/manual/quickstart.md`, and
+    `docs/manual/troubleshooting.md` — Document the new views, keybindings,
+    interrupt compose option, and the fact that interactive mode no longer
+    times out on its own.
+
+  - `docs/manual/quickstart.md` and/or a relevant manual page — Document how
+    to run the new example workflow as a repeatable exploratory-test harness
+    for the interactive TUI.
+
+  **Non-goals for this iteration**
+
+  - No mouse support.
+  - No arbitrary shell access from inside the TUI.
+  - No full-screen embedded terminal emulator for logs; a read-only tail view
+    is sufficient.
+  - No persistence of UI state between runs.
+
+  **Testing guidance for the tester agent**
+
+  Add exploratory and automated tests that cover:
+
+  - Bus view shows the requested columns and the body expands when terminal
+    width grows.
+  - While replying, the original message remains visible and the compose pane
+    appears below it.
+  - Sending a reply does not unexpectedly dump the user back to the plain list
+    before they can verify what they replied to.
+  - Compose can mark a message as interrupting and the emitted event carries
+    the correct interrupt flag.
+  - Agent view shows recent status for all declared agents.
+  - Selecting an agent and tailing logs shows newly appended log lines.
+  - In interactive mode, a long idle period does not trigger runner timeout;
+    the run continues until the human quits or the workflow ends.
+  - The new three-agent demo workflow can be run repeatedly without leaving
+    modifications in the repository worktree, while still producing enough bus
+    traffic and run artifacts to exercise the TUI.
+
+scope_hint: runner/interactive.py, runner/run.py, runner/stages.py, runner/agents.py, tests/test_interactive.py, tests/test_run_interactive.py, tests/test_stages.py, docs/manual/cli-reference.md, docs/manual/quickstart.md, docs/manual/troubleshooting.md
+
+interactive: true

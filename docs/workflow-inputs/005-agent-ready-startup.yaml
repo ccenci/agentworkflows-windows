@@ -1,0 +1,118 @@
+# Change request: teach agents the correct AGENT_READY startup sequence so
+# all agents announce themselves consistently and the runner's ready-gate
+# works reliably.
+#
+# Observed: architect emits AGENT_READY (correct); tester and implementer
+# emit JOINING (invented — runner ignores it).  Root cause: agent-bootstrap.md
+# tells agents to "Start now: block on agent-bus wait" but never says to
+# emit AGENT_READY first.
+#
+# Run with:
+#   export COPILOT_PROVIDER_API_KEY="$(cat .copilot_provider_api_key)"
+#   runner run workflows/code-update/workflow.yaml \
+#     --input workflows/code-update/inputs.yaml --run-dir ./run
+
+change_request: |
+  Add an explicit startup sequence to the runner bootstrap so every agent
+  emits `AGENT_READY` before blocking on the bus, matching the event type
+  the runner's ready-gate waits for.
+
+  **The problem**
+
+  The runner (`run.py`) waits for an `AGENT_READY` event from every declared
+  agent before dispatching the first stage.  This is the only mechanism that
+  synchronises agent startup with workflow progression.
+
+  However `runner/prompts/agent-bootstrap.md` never mentions `AGENT_READY`.
+  It ends with:
+
+  > Start now: block on `agent-bus wait` for your first message…
+
+  Without an explicit instruction, models choose their own event type:
+
+  | Agent          | Model                    | Emits          |
+  |----------------|--------------------------|----------------|
+  | architect      | claude-opus-4.8          | `AGENT_READY`  |
+  | tester         | gpt-5.4                  | `JOINING`      |
+  | implementer    | claude-sonnet-4.6        | `JOINING`      |
+  | code-reviewer  | qwen-3-coder-next-onprem | (unobserved)   |
+  | documenter     | qwen-3.6-27b-onprem      | (unobserved)   |
+  | product-owner  | gpt-5.4                  | (unobserved)   |
+
+  The runner's `bus.wait(types=["AGENT_READY"])` call ignores `JOINING` events.
+  Agents that emit the wrong type are invisible to the ready-gate.  The runner
+  either times out waiting for them (raising `TimeoutError`) or —
+  if `agent_ready_timeout_seconds` is generous enough — silently proceeds
+  without confirming they are running.
+
+  In both cases the run is unreliable: the runner may dispatch a
+  `STAGE_INSTRUCTION` to an agent that is still starting up or has crashed
+  before it even joined the bus.
+
+  **The fix**
+
+  `agent-bootstrap.md` must tell every agent to emit `AGENT_READY` as the
+  very first action, before blocking on `agent-bus wait`.
+
+  **What to change**
+
+  1. **`runner/prompts/agent-bootstrap.md`** — Replace the closing paragraph
+
+     > Start now: block on `agent-bus wait` for your first message, handle
+     > it, then wait again — for the whole run.
+
+     with an explicit numbered startup sequence:
+
+     1. As the very first action, emit `AGENT_READY` (broadcast, source =
+        your agent name, a short body such as `"<agent_name> ready"`):
+        ```bash
+        agent-bus emit {scope} AGENT_READY --source '{agent_name}' \
+          --body '{agent_name} ready' \
+          --socket '{bus_socket}'
+        ```
+     2. Then block on `agent-bus wait` (no timeout) for your first message
+        and keep the loop running for the whole run.
+
+     This section must appear **after** the rules block and **before** any
+     workflow-specific instructions so it reads as the final step of the
+     runner bootstrap.
+
+  2. **`tests/test_agents.py`** — Add a test that calls `render_bootstrap()`
+     with representative substitution values and asserts:
+     - The string `AGENT_READY` appears in the rendered output.
+     - The `AGENT_READY` emit command appears **after** the rules block and
+       **before** any text that follows `BOOTSTRAP_TRANSITION`.
+     - The `--source '{agent_name}'` substitution is present (i.e., the
+       template variable is not left unsubstituted in the rendered output
+       when a real agent name is supplied).
+
+  3. **`docs/manual/agent-guide.md`** — Add a short "Startup sequence" note
+     to the runner-provided instructions section explaining that every agent
+     must emit `AGENT_READY` as its first bus event.
+
+  **Non-goals**
+
+  - Do not change the runner's ready-gate logic in `run.py`; the event type
+    `AGENT_READY` and the wait loop are correct.
+  - Do not add a body schema or metadata requirements for `AGENT_READY`; a
+    free-form short body is sufficient.
+  - Do not change any workflow-specific bootstrap files; this instruction
+    belongs in the shared runner bootstrap only.
+
+  **Acceptance criteria**
+
+  - `runner/prompts/agent-bootstrap.md` contains an `AGENT_READY` emit
+    example using the `{agent_name}`, `{scope}`, and `{bus_socket}` template
+    variables.
+  - The emit command appears as the first step of the closing startup
+    sequence, before `agent-bus wait`.
+  - `render_bootstrap()` with a concrete agent name produces output where the
+    `AGENT_READY` line contains the substituted agent name (not the literal
+    `{agent_name}` placeholder).
+  - New tests in `test_agents.py` pass; all existing tests continue to pass.
+  - `docs/manual/agent-guide.md` documents `AGENT_READY` as the mandatory
+    first event.
+
+scope_hint: "runner/prompts/agent-bootstrap.md, tests/test_agents.py, docs/manual/agent-guide.md"
+
+interactive: false
