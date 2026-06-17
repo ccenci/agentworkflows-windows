@@ -98,9 +98,10 @@ Use this to verify inputs, agent command resolution, and prompt rendering before
 ## Join a run interactively
 
 Add `--interactive` to `runner run` to join the bus as the participant `human`
-and open a mail-reader-style UI. You can watch bus events live, answer agent
-`QUESTION` and `REVIEW_REQUEST` messages from an inbox, and compose your own
-messages — while the workflow keeps running:
+and open a full-screen operator-console TUI. You can watch bus events in a
+column-aligned table, inspect agent health and tail logs, reply to messages,
+compose new messages (with an optional interrupt flag), and switch between the
+bus view and agent view — all while the workflow runs in the background:
 
 ```bash
 runner run /path/to/workflow.yaml --input /path/to/inputs.yaml --interactive
@@ -109,6 +110,25 @@ runner run /path/to/workflow.yaml --input /path/to/inputs.yaml --interactive
 Interactive mode can also be turned on from the inputs file with
 `interactive: true`; either source enables it. It requires a real terminal — if
 stdin or stdout is not a TTY, the run aborts with `interactive mode requires a
-TTY on stdin and stdout`. Type `help` at the prompt for the command list. See
-[CLI reference — Interactive mode](cli-reference.md#interactive-mode) for the
-full command set.
+TTY on stdin and stdout`.
+
+In interactive mode, the runner does not enforce agent-ready or stage timeout
+deadlines. The human operator supervises the run until completion, manual quit,
+or a fatal error.
+
+See [CLI reference — Interactive mode](cli-reference.md#interactive-mode) for
+the full keybinding reference, view descriptions, and compose-flow details.
+
+## Explore the TUI with a demo workflow
+
+A three-agent demo workflow is included for interactive TUI testing. It produces
+realistic bus traffic (progress updates, directed messages, review requests,
+human-directed questions) without modifying any tracked files in the
+repository. Run it repeatedly to exercise the bus view, agent view, reply flow,
+compose flow, and log tailing:
+
+```bash
+runner run workflows/tui-demo/workflow.yaml \
+  --input workflows/tui-demo/inputs.yaml \
+  --interactive
+```

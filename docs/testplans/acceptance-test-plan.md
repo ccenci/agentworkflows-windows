@@ -4,9 +4,9 @@
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-06-04 |
+| Date | 2026-06-06 |
 | Status | Draft |
-| Tested sources | `docs/requirements/functional-requirements.md`, `docs/designs/arch-overview.md` |
+| Tested sources | `docs/requirements/functional-requirements.md`, `docs/designs/arch-overview.md`, `docs/manual/cli-reference.md`, `docs/manual/quickstart.md`, `docs/manual/agent-guide.md`, `runner/prompts/agent-bootstrap.md`, `tests/test_agents.py`, `tests/test_interactive.py`, `tests/test_run_interactive.py` |
 
 ## 1. Purpose
 
@@ -17,8 +17,10 @@ This plan defines acceptance validation for the agentic workflow runner MVP. The
 | Source | Coverage |
 | --- | --- |
 | `docs/requirements/product-overview.md` | Product vision, users, core concepts, MVP boundaries. |
-| `docs/requirements/functional-requirements.md` | FR-001 through FR-024. |
+| `docs/requirements/functional-requirements.md` | FR-001 through FR-027. |
 | `docs/designs/arch-overview.md` | Module map, run lifecycle, stage state machine, agent lifecycle, concurrency model, progress reporting, interactive mode, bootstrap composition. |
+| `docs/manual/cli-reference.md`, `docs/manual/quickstart.md` | User-facing interactive-mode invocation, keybindings, and compose/reply behaviour. |
+| `docs/manual/agent-guide.md` | Runner-provided bootstrap instructions, including the mandatory startup sequence. |
 
 ## 3. Quality gates
 
@@ -31,11 +33,15 @@ This plan defines acceptance validation for the agentic workflow runner MVP. The
 | P0 | Stage timeout terminates the stage with a clear reason after the declared seconds. |
 | P0 | `AGENTIC_AGENT_PERMISSION` is set correctly for every agent. |
 | P0 | `finally` block executes on any outcome: agents shut down, bus stops, summary is written. |
+| P0 | Interactive mode shows a live mail-reader-style event list, keeps reply composition isolated from concurrent event traffic, and aborts or fails cleanly on quit and bus loss. |
+| P0 | The shared bootstrap prompt tells every agent to emit `AGENT_READY` before entering the blocking bus-wait loop, and the rendered startup command uses the concrete agent identity. |
 | P1 | Input normalisation honours required fields, defaults, and override precedence. |
 | P1 | Event criteria (source-set, count) and file criteria are evaluated correctly. |
 | P1 | Dry-run mode validates and renders prompts without starting bus or agents. |
 | P1 | Run directory layout matches specification. |
 | P1 | `runner validate` catches all schema violations with stable exit codes. |
+| P1 | Interactive detail, reply, and compose flows preserve the `InteractiveSession` lifecycle contract while exposing the documented keybindings and validation rules. |
+| P1 | The agent guide documents `AGENT_READY` as the mandatory first bus event, without changing ready-gate behaviour. |
 
 ## 4. Test environment
 
@@ -330,20 +336,26 @@ Use isolated temporary directories for all automated tests.
 ### ATP-019: Interactive human collaboration mode
 
 **References:** FR-021  
-**Priority:** P1  
-**Method:** Integration tests with a scripted bus and a stub terminal.
+**Priority:** P0  
+**Method:** Unit tests around the headless controller/TUI adapter plus integration tests with a scripted bus and terminal harness. Primary automated coverage lives in `tests/test_interactive.py` and `tests/test_run_interactive.py`; exploratory concurrency cases should stay automated so prompt-corruption regressions are caught in CI.
 
 | ID | Scenario | Expected result |
 | --- | --- | --- |
 | ATP-019.1 | `runner run --interactive`. | Effective `interactive=true` recorded in `inputs.normalized.json` and `STAGE_INSTRUCTION` metadata. |
 | ATP-019.2 | Effective-value resolution matrix (CLI flag vs `interactive` input). | CLI flag and input combine to the documented effective value. |
-| ATP-019.3 | Interactive run startup. | Runner joins the scope as `human` and starts the interface before stage waiting. |
-| ATP-019.4 | `human` and quorum/completion. | `human` is excluded from the `AGENT_READY` quorum and from default stage completion unless explicitly named. |
-| ATP-019.5 | Live event rendering. | Bus events render with timestamp, type, source, dest, body; `dest=human` events are visually distinguished; new events appear without refresh. |
-| ATP-019.6 | Inbox membership. | Inbox lists only pending `dest=human` events; broadcasts are excluded; dismiss is local-only and emits no event. |
-| ATP-019.7 | Reply. | Reply emits `source=human`, `dest=` original sender, `metadata.reply_to_seq`; supported types include `ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`; failed send preserves the draft. |
-| ATP-019.8 | Compose. | Single/multiple/broadcast targets supported; duplicate recipients de-duplicated; unknown recipient rejected with zero events emitted. |
-| ATP-019.9 | Lifecycle. | Clean exit on `WORKFLOW_COMPLETE` and `WORKFLOW_ABORT`; idle session does not block completion; bus loss is a fatal run error. |
+| ATP-019.3 | Interactive run startup. | Runner joins the scope as `human`, starts the interface before stage waiting, and excludes `human` from the `AGENT_READY` quorum and default stage completion unless explicitly named. |
+| ATP-019.4 | Unified live message list. | All bus events appear in one scrollable list with newest events appended at the bottom and no manual refresh. |
+| ATP-019.5 | Message row rendering. | Each row shows the full sequence number, timestamp, type, source, destination, and a short body preview. |
+| ATP-019.6 | Human-directed styling. | Events addressed to `human` use the dedicated `human-directed` style; bold is used when the terminal supports it, and the style remains distinguishable in automated tests. |
+| ATP-019.7 | Arrow-key navigation and open. | Up/down moves the current selection, and Enter opens the selected message without typed commands. |
+| ATP-019.8 | Detail view content and exit. | Detail view shows full sequence number, type, source, destination, timestamp, body, and metadata; long content scrolls; `q` and Escape return to the list. |
+| ATP-019.9 | Reply from detail view. | For a human-addressed message, `r` opens reply compose; allowed types are `ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`; multi-line body emits `source=human`, `dest=` original sender, and `metadata.reply_to_seq`. |
+| ATP-019.10 | Reply cancel. | Entering `:cancel` abandons the draft, returns to the detail view, and emits no event. |
+| ATP-019.11 | Reply under concurrent traffic. | Incoming events during reply composition do not redraw, duplicate, or corrupt the compose prompt or already-entered text. |
+| ATP-019.12 | Compose from message list. | Compose supports single-recipient, multi-recipient, and broadcast sends; valid recipients are declared workflow agents only; `human` and unknown names are rejected; valid recipients are de-duplicated. |
+| ATP-019.13 | Quit from list view. | Pressing `q` from the list triggers the existing human-abort path: `WORKFLOW_ABORT` is emitted with `interrupt=true`, the interface exits promptly, and the run fails. |
+| ATP-019.14 | Terminal lifecycle and fatal bus loss. | Interface exits cleanly on `WORKFLOW_COMPLETE` and `WORKFLOW_ABORT`; bus loss surfaces a one-line user-visible fatal error mentioning the bus connection loss and ends the run unsuccessfully. |
+| ATP-019.15 | Interactive regression surface. | Existing interactive activation, quorum, and lifecycle acceptance tests continue to pass alongside the TUI-specific cases. |
 
 ### ATP-020: Self-contained runner bootstrap
 
@@ -389,6 +401,20 @@ Use isolated temporary directories for all automated tests.
 | ATP-022.5 | `--resume` on a directory with nothing completed. | Behaves like a normal run (all stages dispatched). |
 | ATP-022.6 | CLI wiring. | `runner run --resume` forwards `resume=True` to `execute()`; the default is `False`. |
 
+### ATP-023: Mandatory AGENT_READY startup sequence
+
+**References:** FR-025, FR-026, FR-027  
+**Priority:** P0  
+**Method:** Unit tests on `render_bootstrap()` plus prompt and manual-document inspection.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-023.1 | Inspect `runner/prompts/agent-bootstrap.md`. | The closing startup sequence appears after the rules block and before workflow-specific instructions. |
+| ATP-023.2 | Inspect the startup step 1 example in `agent-bootstrap.md`. | The example emits `AGENT_READY` and uses `{agent_name}`, `{scope}`, and `{bus_socket}` template variables. |
+| ATP-023.3 | Render a bootstrap with a concrete agent name via `render_bootstrap()`. | The rendered output contains `AGENT_READY` and the `--source` argument contains the concrete agent name rather than `{agent_name}`. |
+| ATP-023.4 | Render a bootstrap with workflow-specific content appended after `BOOTSTRAP_TRANSITION`. | The `AGENT_READY` emit command appears before the appended workflow-specific content, and the blocking `agent-bus wait` guidance remains the second startup step. |
+| ATP-023.5 | Inspect `docs/manual/agent-guide.md`. | The runner-provided instructions section contains a startup-sequence note stating that every agent emits `AGENT_READY` before blocking on the bus. |
+
 ## 7. Requirement traceability matrix
 
 | Requirement | ATP coverage |
@@ -417,6 +443,9 @@ Use isolated temporary directories for all automated tests.
 | FR-022 | ATP-020 |
 | FR-023 | ATP-021 |
 | FR-024 | ATP-022 |
+| FR-025 | ATP-023 |
+| FR-026 | ATP-023 |
+| FR-027 | ATP-023 |
 
 ## 8. Suggested automation layers
 
@@ -432,6 +461,7 @@ Use isolated temporary directories for all automated tests.
 | Risk | Severity | Recommendation |
 | --- | --- | --- |
 | Stub agents must faithfully simulate the event loop; complex scenarios may require multi-step choreography. | S3 | Build a reusable stub agent library that can be scripted per test case. |
+| Full-screen TUI automation can be flaky if rendering and key handling are not separable from the terminal adapter. | S2 | Keep the navigation/composition state machine headless and cover terminal-specific rendering with a thin adapter harness. |
 | Stage timeout tests require real elapsed time, slowing the test suite. | S3 | Use very short `timeout_seconds` (2–3 s) in timeout-specific tests; isolate them from the main suite. |
 | Agent process group cleanup varies between OS versions. | S3 | Test shutdown (SIGTERM → SIGKILL) explicitly; verify no orphan processes remain after the run. |
 | Bootstrap prompt `{events_log}` path is currently not used by the runner itself (it is informational for agents). | S4 | Confirm the path is valid and document its purpose clearly. |

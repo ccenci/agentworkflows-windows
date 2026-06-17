@@ -10,6 +10,10 @@ The product should feel like a simple, reliable engine:
 2. Run it with one CLI command.
 3. Find all outputs, logs, and a summary in a structured run directory.
 
+Interactive mode extends that CLI experience into a durable operator console for
+long-running runs: a human can watch bus traffic, inspect agent health and log
+output, and answer workflow requests without leaving the terminal.
+
 ## Problem statement
 
 Multi-agent LLM workflows require coordination: agents must start in the right order, receive the right instructions at the right time, and signal completion or failure so the orchestrator knows when to advance. Without a dedicated runner, this coordination is ad-hoc — shell scripts, manual timing, or custom glue code that is hard to reproduce or debug.
@@ -23,6 +27,7 @@ The runner provides a general-purpose engine that handles the lifecycle and coor
 | Workflow authors | Define and iterate on multi-agent workflows in YAML. |
 | Agent/LLM developers | Integrate an agent subprocess with the runner's bootstrap protocol and event loop. |
 | Operators / CI systems | Execute workflows reliably, inspect run artifacts, and integrate with existing pipelines. |
+| Interactive operators / reviewers | Monitor live workflow state, inspect agent logs, and respond to workflow questions or review gates from the terminal UI. |
 
 ## Core concepts
 
@@ -38,6 +43,7 @@ The runner provides a general-purpose engine that handles the lifecycle and coor
 | Permission | Either `review_only` (no code changes) or `code_suggestion_allowed`. Passed to the agent as `AGENTIC_AGENT_PERMISSION`. |
 | Run directory | The directory where all run state is written: audit files, bus events, agent logs, stage outputs, and the summary. |
 | Artifact | A declared output file that the runner checks for presence at the end of the run. |
+| Interactive console | The terminal UI used in interactive mode to inspect bus events, review agent status, tail agent logs, and send human-originated bus events. |
 
 ## MVP scope
 

@@ -86,9 +86,10 @@ Notes:
 ### Interactive mode
 
 With `--interactive`, the runner joins the AgentBus as the participant `human`
-and opens a mail-reader-style terminal UI alongside the running workflow. Use it
-to watch bus traffic live, answer agent `QUESTION` and `REVIEW_REQUEST` events,
-and send your own messages — all without stopping the run.
+and opens a full-screen operator-console TUI alongside the running workflow.
+Use it to watch all bus traffic live, inspect agent health, reply to messages,
+send new messages (optionally as interrupts), and tail agent logs — all without
+stopping the run.
 
 Interactive mode can also be enabled from the workflow inputs by setting
 `interactive: true`. The effective mode is the logical OR of the `--interactive`
@@ -111,41 +112,160 @@ FAILED: interactive mode requires a TTY on stdin and stdout
 Run non-interactively (omit `--interactive` and leave `interactive` unset/false)
 in those environments.
 
-#### UI layout
+**No automatic timeouts.** In interactive mode, the runner does not fail the
+run because the AGENT_READY deadline or a stage timeout deadline has elapsed.
+The human operator supervises the run — it continues until the user quits, the
+workflow completes normally, an agent explicitly reports failure, or a fatal
+infrastructure error occurs. Dead or non-ready agents are surfaced in the agent
+view rather than auto-failing the run.
 
-Bus events stream to the terminal as they arrive, one line per event showing the
-timestamp, event type, source agent, and destination (`→ *` for a broadcast),
-followed by the body. On a colour-capable terminal, event types are colour-coded
-and messages addressed to `human` are highlighted. Every event addressed to
-`human` is also added to a persistent **inbox** so you can act on it at any time.
+#### Views
 
-#### Commands
+The TUI has two top-level views. Switch between them with `b` (bus) and `a`
+(agent). The header line always shows which view is active.
 
-Type a command at the prompt and press Enter. Commands and their short aliases:
+##### Bus view
 
-| Command | Alias | Description |
-| --- | --- | --- |
-| `inbox` | `i` | List pending (not-yet-handled) inbox messages with index, sequence, type, and source. |
-| `read N` | `r N` | Show the full contents of pending inbox item `N`. |
-| `reply N` | | Reply to pending item `N`. The destination is fixed to the original sender; you choose the event type (default inferred from the original) and type a body. |
-| `dismiss N` | `d N` | Mark pending item `N` as handled locally. No bus event is emitted. |
-| `compose` | `c` | Send a new message to one or more named agents, or `*` to broadcast. |
-| `help` | `?` | Show the command list. |
-| `quit` | `q` | Abort the run and exit. |
+The bus view is the primary event-monitoring interface. It shows all AgentBus
+events in a scrollable **table** with aligned columns, and supports replying to
+and composing new messages.
 
-Bodies may span multiple lines; finish with a blank line, or type `:cancel` to
-abandon the entry. When a `reply` cannot be sent (for example, the bus is
-unavailable), the draft is preserved and offered again on the next `reply N` for
-the same item; type `:use` at the body prompt to reuse it.
+The TUI is divided into three regions:
 
-`compose` recipients are validated against the workflow's agent roster: unknown
-names are rejected and no event is sent. Listing the same recipient twice sends
-only one message to it. An empty recipient list is rejected; broadcast must be
-requested explicitly with `*`.
+- **Header** — one line showing the current run ID and a compact key hint,
+  including the active view.
+- **Main area** — the scrollable message table (with a pinned header row),
+  message detail, or the split detail+compose pane.
+- **Footer** — the current mode hint, a status message, or a keybinding hint.
+
+All AgentBus events appear in the unified message table as they arrive, newest
+at the bottom. Messages addressed to `human` are shown in **bold** so they
+stand out.
+
+**Bus table columns.** The message list renders fixed-width columns for sequence,
+timestamp, source, destination, and type. The body preview consumes the
+remaining terminal width (not hard-capped at a fixed character count). If the
+terminal is resized, the preview width adapts on the next render. The column
+header row stays pinned at the top while the list scrolls.
+
+##### Agent view
+
+The agent view lists every agent declared in the workflow and shows its current
+status. Each row includes:
+
+- agent name
+- whether the process appears alive (best-effort `Popen.poll()` snapshot)
+- whether the agent has emitted `AGENT_READY`
+- the latest meaningful event type seen from that agent
+- the timestamp of the latest event
+- a short status summary (the latest `PROGRESS` body when available)
+
+From the agent view, you can open a read-only **log tail** for `stdout` or
+`stderr` of the selected agent. Newly appended lines appear while the tail view
+is open.
+
+#### Keybindings
+
+Global keys (available from any list view):
+
+| Key | Action |
+| --- | --- |
+| `b` | Switch to bus view. |
+| `a` | Switch to agent view. |
+| `q` | Abort the run and exit. |
+
+Bus view — list:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move the selection up or down one row. |
+| `Enter` | Open the selected message in the detail view. |
+| `r` | Start a reply (only for messages addressed to `human`). |
+| `c` | Open the compose panel to send a new message. |
+| `q` | Abort the run and exit. |
+
+Bus view — detail:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Scroll the message body up or down. |
+| `r` | Start a reply (only for messages addressed to `human`). |
+| `q` / `Esc` | Return to the message list. |
+
+Agent view — list:
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` | Move the selection up or down one agent. |
+| `Enter` | Open the log tail for the selected agent. |
+| `l` | Toggle between `stdout` and `stderr` log tail. |
+| `q` / `Esc` | Return to the agent list (from log tail). |
+
+#### Reply flow
+
+Press `r` in the detail view on any message addressed to `human` to open the
+reply panel. The main area splits: the top half shows the original message
+detail, and the bottom half becomes the compose pane. The original message
+stays visible while you compose your reply.
+
+The compose pane shows a visible summary (recipient, event type, interrupt state),
+the body you have entered so far, and the active input line. Commands available
+in the compose pane:
+
+- Send — finish with a **blank line**.
+- `:cancel` — discard the draft and return to detail view.
+- `:interrupt` — toggle the interrupt flag on the outbound event.
+
+The reply is sent to the original sender as `source=human` with
+`metadata.reply_to_seq` referencing the original event. If the bus is
+temporarily unavailable when you submit, the draft is preserved and the footer
+shows an error; press `r` again to retry.
+
+After a successful reply, the view returns to the **detail** of the replied-to
+message (not the plain list), so you can verify what you replied to.
+
+Concurrent bus events arriving while you are composing do not affect the compose
+pane — they append to the message list silently.
+
+#### Compose flow
+
+Press `c` from the bus list view to open the compose panel for a new message.
+The main area splits: the top half shows a `"New message"` banner, and the
+bottom half becomes the compose pane.
+
+The compose pane walks you through:
+
+1. **Recipients** — type agent names separated by commas or spaces, or `*` for a
+   broadcast. Unknown names are rejected and no event is sent. `human` is not a
+   valid recipient. Duplicate names are de-duplicated.
+2. **Event type** — one of `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`.
+3. **Body** — type one or more lines; finish with a **blank line** to send.
+   Available compose commands:
+   - `:cancel` — abort without sending.
+   - `:interrupt` — toggle the interrupt flag.
+
+On success, one directed event is emitted per unique recipient, or one broadcast
+event if `*` was chosen.
+
+#### Interrupting messages
+
+While composing a reply or a new message, type `:interrupt` to toggle the
+interrupt flag. The compose pane always shows the current state
+(`interrupt: ON/OFF`) in its summary line so you can verify before sending.
+
+When set, the emitted event carries the top-level `interrupt` field
+(equivalent to `agent-bus --interrupt`). Interrupt events are processed before
+non-interrupt events by other agents.
+
+#### Quit
+
+Press `q` from the bus list view or the agent list view to abort the run. The
+runner emits `WORKFLOW_ABORT` with `interrupt=true`, exits the UI, and reports
+the run as failed.
 
 When the workflow reaches a terminal state (`WORKFLOW_COMPLETE` or
-`WORKFLOW_ABORT`), the UI drains any remaining events, prints the run outcome,
-and exits.
+`WORKFLOW_ABORT`), the UI exits automatically. `render_final` drains any
+remaining events and prints the run outcome.
 
 ### Examples
 

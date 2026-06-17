@@ -4,7 +4,7 @@
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-06-04 |
+| Date | 2026-06-06 |
 | Status | Current |
 
 ## 1. System context
@@ -44,7 +44,7 @@ runner/
 ├── bus.py             AgentBus CLI subprocess wrapper
 ├── agents.py          Agent process lifecycle
 ├── stages.py          Stage state machine
-├── interactive.py     Interactive human session (mail-reader REPL)
+├── interactive.py     Interactive human session (mail-reader TUI)
 ├── prompts/
 │   └── agent-bootstrap.md   Bootstrap prompt template
 └── schemas/
@@ -58,12 +58,16 @@ cli.py        → run.py
 run.py        → workflow.py, bus.py, agents.py, stages.py, interactive.py
 stages.py     → bus.py, workflow.py
 agents.py     → workflow.py
-interactive.py → bus.py
+interactive.py → bus.py, urwid (third-party TUI lib)
 bus.py        (no internal deps)
 workflow.py   (no internal deps)
 ```
 
-No circular dependencies.
+No circular dependencies. `interactive.py` may import the third-party TUI
+library in addition to `bus.py` and the standard library, but still must not
+import `run.py`, `stages.py`, or `agents.py`. The headless
+`InteractiveController` inside `interactive.py` imports no TUI library, which is
+what keeps it unit-testable without a terminal.
 
 ### Module responsibilities
 
@@ -75,7 +79,7 @@ No circular dependencies.
 | `bus.py` | Thin wrapper around the `agent-bus` CLI. Starts/stops the server subprocess. Exposes `emit()`, `wait()`, `log()` as Python methods. Returns `Event` dataclass instances. |
 | `agents.py` | Spawns agent subprocesses. Renders bootstrap prompts (8 substitutions + optional extra). Writes `bootstrap.md`, `pid`. Shuts down process groups on completion. |
 | `stages.py` | Emits `STAGE_START` and directed `STAGE_INSTRUCTION` events. Polls the bus in a deadline loop. Evaluates event and file completion criteria. Logs `PROGRESS` events without counting them. Emits `STAGE_COMPLETE` when all criteria pass. |
-| `interactive.py` | Interactive human session. Runs a mail-reader REPL on the main thread with a background event poller, renders bus events live, manages a pending `dest=human` inbox, and emits the human's replies and composed messages over the bus. |
+| `interactive.py` | Interactive human session presented as a durable **operator console**. Runs a navigable **TUI** on the main thread with a background event poller. View state and key handling live in a headless `InteractiveController` (no TUI-library import, unit-testable). Offers two top-level views: a **bus view** (table-style event list with a pinned column header, full detail, and a split detail+compose pane for replies) and an **agent view** (per-agent liveness, `AGENT_READY` status, latest event/`PROGRESS`, and read-only stdout/stderr log tailing). Compose supports an interrupt toggle that sets the event's top-level `interrupt` flag. Agent liveness and log-file access are supplied to the session by the runner via injected callables plus `run_dir`, so this module never imports `agents.py`. Falls back to a non-curses loop when the output stream is not a TTY. |
 | `prompts/agent-bootstrap.md` | Self-contained template for the behavioral contract delivered to each agent via stdin. Contains the standard event loop, cursor guidance, file output rules, progress reporting, permission enforcement, and termination rules. |
 | `schemas/workflow-v1.json` | JSON Schema Draft 2020-12 for `workflow.yaml`. Defines patterns, enums, required fields, and size constraints. |
 
@@ -96,6 +100,13 @@ execute()
   ├── 7. bus.emit(WORKFLOW_START)
   ├── 8. AgentManager.start_all() — spawn each agent; deliver bootstrap via stdin
   ├── 9. Wait for AGENT_READY from every agent (deadline = agent_ready_timeout_seconds)
+  │       The runner bootstrap explicitly instructs each agent to emit
+  │       AGENT_READY as its first bus action (see §13), so the event type
+  │       the agents send always matches the type this gate waits for.
+  │       In interactive mode this gate runs with NO deadline and does not
+  │       auto-fail on agent liveness loss — the human is the watchdog and
+  │       sees stalled/dead agents in the agent view (see §12). Only an
+  │       explicit human abort (or a fatal bus error) breaks the wait.
   │
   ├── 10. For each stage in declaration order:
   │       StageRunner.run() → (StageRunResult, new_cursor)
@@ -130,12 +141,13 @@ StageRunner.run()
   ├── 5. Build EventCriterionState list
   │       Default: all participating agents must emit STAGE_COMPLETE
   │
-  └── 6. Deadline loop (timeout = stage.timeout_seconds):
+  └── 6. Deadline loop (timeout = stage.timeout_seconds; disabled in interactive mode):
           ├── Are all event criteria satisfied AND all file criteria present?
           │     → bus.emit(STAGE_COMPLETE) — broadcast
           │     → return StageRunResult(ok=True)
           │
-          ├── Remaining time ≤ 0?
+          ├── Remaining time ≤ 0?  (deadline loop only — skipped when the
+          │     deadline is disabled in interactive mode)
           │     → return StageRunResult(ok=False, reason="timeout")
           │
           ├── bus.wait(after=cursor, timeout=min(remaining, 30s))
@@ -187,7 +199,17 @@ AgentManager.shutdown()
     SIGTERM to process group → wait grace_seconds → SIGKILL if still running
 ```
 
-The runner never reads agent stdout or stderr — they go directly to log files. All runner-agent communication is over the bus.
+The bootstrap written in step 4 ends with an explicit startup sequence whose
+first step is to emit `AGENT_READY` (see §13). The runner does not synthesise
+this event on the agent's behalf; the agent emits it once it has read the
+bootstrap, which is exactly the signal the ready-gate in §3 step 9 waits for.
+
+The runner never reads agent stdout or stderr — they go directly to log files
+at `agents/{name}/stdout.log` and `agents/{name}/stderr.log`. All runner-agent
+communication is over the bus. This run-directory layout is a stable contract:
+the interactive agent view (§12) tails those files using the injected `run_dir`
+without importing `agents.py`, and `AgentProcess.is_alive()` (a `Popen.poll()`
+check) is the canonical liveness signal surfaced to that view.
 
 ## 6. Bus integration approach
 
@@ -215,8 +237,8 @@ The runner itself never interprets agent output as patches. The constraint is be
 
 - **Stages are sequential.** Stage N+1 begins only when stage N's `StageRunResult.ok` is `True`.
 - **Agents within a stage run concurrently.** Each agent is an independent subprocess; the runner dispatches `STAGE_INSTRUCTION` to all stage agents and then polls the bus for completion criteria from any of them.
-- **The orchestration loop is single-threaded.** `bus.wait()` blocks the runner loop with a 30-second timeout slice. The stage deadline is checked on each iteration.
-- **Interactive mode adds one background thread.** When `--interactive` is active, the stage orchestration runs on a background worker thread while `InteractiveSession` owns the main-thread REPL. Ownership is lock-free: `workflow_done`/`outcome` are written only by the worker, `abort_requested` may be set idempotently by either side, and `fatal_reason` is published before `abort_requested` so it is observed first. Non-interactive runs remain single-threaded.
+- **The orchestration loop is single-threaded.** `bus.wait()` blocks the runner loop with a 30-second timeout slice. The stage deadline is checked on each iteration. In interactive mode the slice shrinks to 1 second and the stage deadline (and the AGENT_READY deadline) are **disabled**: the loop keeps polling until criteria are met, an explicit `STAGE_FAILED`/abort arrives, or a fatal bus error occurs — never auto-failing on elapsed time.
+- **Interactive mode adds one background thread.** When `--interactive` is active, the stage orchestration runs on a background worker thread while `InteractiveSession` owns the main-thread TUI loop. Ownership is lock-free: `workflow_done`/`outcome` are written only by the worker, `abort_requested` may be set idempotently by either side, and `fatal_reason` is published before `abort_requested` so it is observed first. The background poller thread only appends to the `InteractiveController` message-list model; it never touches the in-progress input buffer, so concurrent events cannot corrupt a reply being composed. Non-interactive runs remain single-threaded.
 - **Agent subprocesses use `start_new_session=True`.** Shutdown sends SIGTERM to the process group, ensuring agent child processes are also terminated.
 
 ## 9. Scope and run identity
@@ -245,20 +267,30 @@ Long-running agent tasks emit `PROGRESS` broadcast events so reviewers and any h
 - **Fire-and-forget.** `PROGRESS` is a broadcast (no `dest`); agents never wait for acknowledgement.
 - **Runner handling.** `StageRunner.run()` logs active-stage `PROGRESS` at INFO and `continue`s, so it is preserved in `stages/{id}/status.json` but never satisfies a completion criterion. In interactive mode the event also surfaces in the human's feed (de-emphasised colour).
 
-## 12. Interactive mode (human-in-the-loop)
+## 12. Interactive mode (human-in-the-loop operator console)
 
-When `runner run --interactive` (or the `interactive` workflow input) is set, a human joins the run scope as the bus participant `human`.
+When `runner run --interactive` (or the `interactive` workflow input) is set, a
+human joins the run scope as the bus participant `human`. Interactive mode is a
+durable **operator console** for supervising long-running workflows: it stays
+open until the human quits, the workflow completes, or a fatal infrastructure
+error occurs — it is never failed by an elapsed deadline.
 
-- **Session startup.** `run.py` resolves the effective `interactive` value, records it in the normalized inputs and `STAGE_INSTRUCTION` metadata, and starts `InteractiveSession` before stage waiting. The participant `human` is excluded from the `AGENT_READY` quorum and from default stage completion criteria unless explicitly named.
-- **Mail-reader REPL.** `interactive.py` renders bus events live, maintains an inbox of pending `dest=human` events (broadcasts excluded), and lets the human open, reply to, or dismiss each item. Replies (`ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`) are emitted with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq`. The human may also compose new outbound events to one agent, several named agents, or broadcast; recipients are de-duplicated and unknown names are rejected.
-- **Non-blocking input.** A background poller drains the bus on each `select.select()` timeout slice (POSIX-only) so new mail appears even while an input prompt is open. Failed sends preserve the draft for retry.
-- **Lifecycle.** The session exits cleanly on `WORKFLOW_COMPLETE` and on `WORKFLOW_ABORT`/fatal error (after rendering the final outcome). The inbox is run-local and not persisted. Persistent bus failure sets `fatal_reason` and requests abort.
+- **Session startup.** `run.py` resolves the effective `interactive` value, records it in the normalized inputs and `STAGE_INSTRUCTION` metadata, and starts `InteractiveSession` before stage waiting. Interactive mode requires a real TTY on stdin and stdout (pre-checked in `run.py`). The participant `human` is excluded from the `AGENT_READY` quorum and from default stage completion criteria unless explicitly named. `run.py` also injects, without `interactive.py` importing `agents.py`: a `liveness_provider` callable returning `{agent_name: is_alive}` snapshots from `AgentManager`, a `log_reader(name, stream)` callable that tails `agents/{name}/{stream}.log`, and the declared agent order. These power the agent view (below).
+- **Two top-level views.** The TUI has a **bus view** and an **agent view**, switched with explicit keys (`b` = bus, `a` = agent) shown in the header/footer. View switching is suppressed while a compose/reply input is active so the keys type normally. The headless `InteractiveController` owns the active view, the per-view selection/mode, and all key routing.
+- **Bus view — table.** Events render as an aligned table with fixed-width `seq`, `timestamp`, `from`, `to`, and `type` columns and a `body` column that consumes the remaining terminal width (no 60-char cap) and re-flows on the next render after a resize. A column header row stays pinned above the scrolling list. Events addressed to `human` are rendered bold/distinct. Up/Down move the selection; Enter opens a full detail view (seq, type, source, dest, timestamp, body, metadata) with scrolling; `q`/Esc returns to the list.
+- **Bus view — split reply/compose.** From a `dest=human` message's detail view, `r` opens a **split** layout: the selected message stays visible in the top pane while the compose pane occupies the bottom — the human is never dumped back to the plain list on entering reply. From the list, `c` composes a new outbound event to one agent, several named agents, or broadcast. The compose pane shows a visible summary (recipient(s), event type, and interrupt state), supports multi-line body entry, `:cancel` to abort without emitting, and `:interrupt` to toggle the outbound event's **top-level `interrupt` flag** (the runner's canonical interrupt representation, equivalent to `agent-bus --interrupt`; not `metadata.interrupt`). A successful **reply** restores the detail view of the replied-to message (matched by seq) rather than the list; a successful new-message compose returns to the list. Replies carry `source=human`, `dest=` original sender, and `metadata.reply_to_seq`; recipients are de-duplicated and unknown names rejected with no event emitted.
+- **Agent view.** Lists every declared agent (in declared order) with: process liveness (from `liveness_provider`), whether `AGENT_READY` has been observed, the latest event type seen from that agent, its timestamp, and a concise status summary preferring the latest `PROGRESS` body. The controller derives the per-agent status from ingested events (those whose `source` is a known agent); liveness is sampled at render time. Selecting an agent and pressing Enter/`l` opens a read-only **log tail** of `agents/{name}/stdout.log` (toggle to `stderr.log`); the driver re-reads via `log_reader` on each refresh tick so newly appended lines appear. A missing log renders a placeholder, never an error.
+- **No runner-enforced timeout.** While interactive mode is enabled, `run.py`'s AGENT_READY gate and `StageRunner.run()` run with their deadlines disabled (see §3, §4, §8). A slow or absent agent does not auto-fail the run; it is surfaced in the agent view for the human to act on. Existing explicit failure signals (`STAGE_FAILED`), human abort (`q`), and fatal bus errors still terminate the run.
+- **Structural input safety.** Rendering is a full repaint from model state. The background poller feeds new events to `InteractiveController.ingest_event()`, which mutates only the message-list and agent-status models and never writes to or re-emits the in-progress input buffer. Failed sends preserve the draft for retry. When the output stream is not a TTY (tests/CI), `run()` uses a non-curses fallback loop and key handling is exercised directly against the controller.
+- **Lifecycle.** The session exits cleanly on `WORKFLOW_COMPLETE` and on `WORKFLOW_ABORT`/fatal error (after rendering the final outcome). UI state (views, selections, drafts) is run-local and not persisted. Persistent bus failure sets `fatal_reason` and requests abort. Active-stage `PROGRESS` events surface both in the bus feed and as agent-view status.
+- **Repeatable TUI demo workflow.** `workflows/tui-demo/` is a side-effect-free, three-agent example workflow used to exercise the operator console repeatably against the same checkout. Its agents coordinate over the bus (progress updates, a human-directed question/review, reply flow) and write only run-local artifacts under their stage `outputs_dir`; they never edit tracked workspace files. It is a test harness, not a product workflow.
 
 ## 13. Bootstrap composition (runner vs workflow)
 
 The bootstrap delivered to each agent is composed from two parts so workflow authors write only workflow-specific guidance.
 
 - **Runner bootstrap (always first).** `runner/prompts/agent-bootstrap.md` is the self-contained, generic contract: bus-wait loop, `STAGE_INSTRUCTION` metadata, event emission, progress reporting, permission enforcement, secret handling, termination, and file-output rules. It is a plain string template (eight substitutions).
+- **Startup sequence (closing step).** The runner bootstrap ends with an explicit numbered startup sequence placed **after** the rules block and **before** the appended workflow-specific section. Its first step instructs the agent to emit `AGENT_READY` as its very first bus action — a broadcast with `source` = the agent's name and a short free-form body — using the existing `{agent_name}`, `{scope}`, and `{bus_socket}` template variables (no new substitution is introduced). Its second step is to block on `agent-bus wait` (no timeout) and keep the wait/handle loop running for the whole run. This makes the event type every agent emits match the `AGENT_READY` type the ready-gate in §3 step 9 waits for, removing the prior gap where models picked their own readiness event (e.g. `JOINING`) and stayed invisible to the gate.
 - **Workflow bootstrap (appended).** If an agent declares `bootstrap_prompt_file`, `render_bootstrap()` appends it after a `---` rule and a `## Workflow-specific instructions` heading. Workflow files carry only ownership, coordination protocols, output formats, and workflow-specific constraints.
 - **Compatibility.** Ordering and the `bootstrap_prompt_file` mechanism are unchanged; a missing/unreadable file fails through the existing error path; workflows that still duplicate runner-provided instructions render and run without error.
 

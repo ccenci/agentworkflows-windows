@@ -118,10 +118,43 @@ TTY — for example when output is piped, redirected to a file, or run under CI.
 Run in an interactive terminal, or drop interactive mode (omit `--interactive`
 and leave `interactive` unset/false) for unattended runs.
 
+### Interactive mode doesn't seem to time out
+
+In interactive mode, the runner intentionally does not enforce the
+`agent_ready_timeout_seconds` deadline or per-stage `timeout_seconds`. The human
+operator supervises the run — a stage will keep waiting until the agent completes,
+an agent explicitly reports failure, or the user quits. This is expected
+behaviour.
+
+If you need the run to fail after a certain duration, run non-interactively or
+quit manually from the TUI.
+
+### An agent appears dead in the agent view
+
+The agent view shows a best-effort liveness snapshot. In interactive mode, a
+dead or non-ready agent does **not** auto-fail the run. Check the agent's log
+tail from the agent view (`Enter` on the selected agent) to see what happened.
+You can:
+
+1. Note the issue and continue — if the agent's work is not needed for subsequent
+   stages, the run may still complete.
+2. Quit the run (`q`), fix the root cause (e.g., model credentials, agent
+   command path), and resume with `--resume`.
+
 ### A reply or compose message was not sent
 
-If the bus is briefly unavailable when you send a `reply`, the UI keeps your
-draft and reports that the message remains pending. Run `reply N` again for the
-same item and type `:use` at the body prompt to reuse the saved draft. For
-`compose`, unknown recipient names are rejected before anything is sent; correct
-the names (or use `*` to broadcast) and retry.
+If the bus is briefly unavailable when you send a reply, the TUI keeps your
+draft and shows an error in the footer. Navigate back to the same message and
+press `r` again to retry. For compose, unknown recipient names are rejected
+before anything is sent; correct the names (or use `*` to broadcast) and retry.
+
+Type `:cancel` on its own line at any point during reply or compose to discard
+the draft without emitting an event.
+
+### Switching between bus and agent views
+
+Press `b` for bus view and `a` for agent view. The header line always shows
+which view is active. If the keys don't seem to work, check that you are not
+actively composing a message — while in the compose pane, `a` and `b` are typed
+into the buffer (the compose guard ensures you don't accidentally leave compose
+mode). Exit compose with `:cancel` first, then switch views.

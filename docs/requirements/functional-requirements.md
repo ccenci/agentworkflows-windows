@@ -291,17 +291,22 @@ Acceptance criteria:
 
 ## FR-021: Interactive human collaboration mode
 
-The runner MUST support an interactive mode that lets a human join the run as a bus participant.
+The runner MUST support an interactive mode that lets a human join the run as a bus participant through a mail-reader-style terminal UI.
 
 Acceptance criteria:
 
 1. `runner run` accepts an `--interactive` flag; the effective value is resolved from the CLI flag or the `interactive` workflow input and is recorded in `inputs.normalized.json` and `STAGE_INSTRUCTION` metadata.
 2. In interactive mode the runner joins the run scope as the participant `human` and starts a terminal interface before stage waiting begins.
 3. The participant `human` is excluded from the `AGENT_READY` quorum and from default stage completion criteria unless explicitly named.
-4. The interface renders AgentBus events live (timestamp, type, source, destination, body) without manual refresh; events addressed to `human` are visually distinguishable.
-5. The interface presents an inbox of pending `dest=human` events and lets the human reply with at least `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`, emitted with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq` referencing the original event.
-6. The human MAY compose a new outbound event at any time to a single agent, multiple named agents, or broadcast; recipients are de-duplicated and unknown recipient names are rejected with no event emitted.
-7. The interface is non-blocking (it does not stall stage progression), exits cleanly on `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT`, and treats loss of the bus as a fatal run error.
+4. The interface renders all AgentBus events in one live, scrollable message list with newest events appended at the bottom and no manual refresh.
+5. Each message row shows the full sequence number plus timestamp, type, source, destination, and a short body preview; events addressed to `human` use a dedicated `human-directed` visual style that renders as bold when the terminal supports it and remains distinguishable from the default row style in automated tests.
+6. The human can move the current selection with the up and down arrow keys and open the selected message for full reading by pressing Enter.
+7. The message detail view shows the full sequence number, type, source, destination, timestamp, body, and metadata, and allows scrolling when the content exceeds the viewport; `q` or Escape returns to the message list.
+8. From the detail view of a message addressed to `human`, the human can start a reply with `r`, choose one of the outbound event types `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`, enter a multi-line body, cancel the draft with `:cancel` and return to the detail view with no event emitted, or emit the reply with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq` referencing the original event.
+9. While the human is composing a reply, concurrently arriving events do not redraw, duplicate, or corrupt the input prompt or any text already entered.
+10. From the message list, the human MAY compose a new outbound event with the same compose flow to one or more declared workflow agent names or broadcast; recipients are de-duplicated, and unknown names or `human` are rejected with no event emitted.
+11. Pressing `q` from the message list triggers the same human-abort path as the current interactive mode: the run emits `WORKFLOW_ABORT` with `interrupt=true`, the interface exits promptly, and the run finishes unsuccessfully.
+12. The interface is non-blocking (it does not stall stage progression), exits cleanly on `WORKFLOW_COMPLETE` or `WORKFLOW_ABORT`, and treats loss of the bus as a fatal run error by surfacing a one-line user-visible error mentioning the bus connection loss and ending the run unsuccessfully.
 
 ---
 
@@ -344,3 +349,37 @@ Acceptance criteria:
 4. The first incomplete stage is re-run in full: each of its agents receives a fresh `STAGE_INSTRUCTION` and reads prior stages' outputs from the run directory.
 5. Each resume attempt uses a fresh `run_id` and bus scope; the prior attempt's `bus/storage/<scope>.jsonl` event log is preserved.
 6. `--resume` against a directory with no completed stages behaves like a normal run (nothing is skipped); a malformed or missing `status.json` is treated as "not completed".
+
+---
+
+## FR-025: Explicit AGENT_READY startup sequence
+
+The runner MUST instruct every agent to emit `AGENT_READY` as the first step of the bootstrap startup sequence.
+
+Acceptance criteria:
+
+1. `runner/prompts/agent-bootstrap.md` contains a numbered startup sequence placed after the rules block and before any workflow-specific instructions.
+2. Step 1 shows an `agent-bus emit {scope} AGENT_READY` example using the template variables `{agent_name}`, `{scope}`, and `{bus_socket}`.
+3. Step 2 tells the agent to block on `agent-bus wait` with no timeout for its first message and continue that wait/handle loop for the whole run.
+4. A bootstrap rendered by `render_bootstrap()` with a concrete agent name contains `AGENT_READY`, and the rendered `--source` argument contains the concrete agent name rather than the literal `{agent_name}` placeholder.
+5. `docs/manual/agent-guide.md` contains a short startup-sequence note in the runner-provided instructions section that documents `AGENT_READY` as the mandatory first bus event for every agent; the note may cross-reference the existing detailed event-loop explanation rather than duplicating it.
+
+---
+
+## FR-026: Interactive operator console
+
+The runner MUST present interactive mode as a durable operator console for long-running workflows.
+
+Acceptance criteria:
+
+1. In bus view, the event list renders aligned columns for sequence, timestamp, source, destination, type, and body, and the column headers remain visible while the list is open.
+2. The body preview consumes the remaining terminal width after fixed-width columns are laid out and adapts on the next render after a terminal resize; the preview is not hard-capped to 60 characters.
+3. When the human replies from a human-directed message, the selected message remains visible while the compose pane opens in a split layout, and a successful send returns to the same detail context instead of forcing a return to the plain list.
+4. The compose pane supports reply mode and new-message mode, multi-line body entry, a visible recipient/type summary, `:cancel` to abandon the draft without emitting an event, and an explicit documented keybinding (for example `c`) to enter new-message mode from the bus view.
+5. Before sending a new message or reply, the human can mark the outbound event as interrupting, and the emitted event carries the runner's canonical top-level interrupt representation (`interrupt=true`, equivalent to `agent-bus --interrupt`) rather than a metadata-only flag; automated tests cover the interrupt flag propagation.
+6. When interactive mode is enabled, the runner does not fail a run because the AGENT_READY deadline or a stage timeout deadline elapsed; the run continues until the human quits, the workflow completes, an agent explicitly reports failure through the existing failure path, or a fatal runner/bus infrastructure error occurs. A merely exited or non-ready agent is surfaced to the human in the agent view and does not by itself trigger the removed deadline-based auto-fail path.
+7. Interactive mode provides an agent-focused view that lists every declared agent with a best-effort runner-supplied liveness snapshot, whether `AGENT_READY` has been observed, the latest meaningful event type, the timestamp of the latest event, and a concise status summary that prefers the latest `PROGRESS` body when available.
+8. From the agent-focused view, the human can open read-only tail views for `agents/{name}/stdout.log` and `agents/{name}/stderr.log`, and newly appended lines become visible while the tail view is open.
+9. The TUI provides an explicit way to switch between bus view and agent view, the available keybindings are visible in the header or footer, and the documented interaction set includes arrow-key navigation, Enter to open detail, `r` to reply from a human-directed message, an explicit documented keybinding for new-message compose from the bus view, and `q` or Escape to leave the current detail or log pane using the existing quit semantics.
+10. Existing bus-view behaviors continue to work after the redesign, including arrow-key navigation, opening message detail, replying to human-directed messages, composing directed or broadcast messages, preserving reply context after send, rejecting invalid compose targets without emitting an event, and distinct styling for human-directed events.
+11. The repository includes a repeatable three-agent demo workflow for exploratory TUI testing that produces realistic bus traffic and run-local artifacts without modifying tracked workspace files.

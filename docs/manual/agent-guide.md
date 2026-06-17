@@ -19,6 +19,8 @@ The agent's bootstrap prompt has two sections, separated by a horizontal rule an
 
 The runner bootstrap is the single source of truth for generic agent-framework interaction. Workflow bootstrap files should **not** repeat bus-loop instructions, secret-handling rules, or termination behaviour — the runner already injects them. Duplicating runner-provided instructions is tolerated (for backward compatibility during migration) but is no longer recommended.
 
+The runner bootstrap ends with a **startup sequence** whose first step is to emit `AGENT_READY` before blocking on the bus (see *The agent event loop* below).
+
 When a `bootstrap_prompt_file` is present, the rendered prompt always follows this structure:
 
 ```markdown
