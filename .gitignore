@@ -10,3 +10,18 @@ dist/
 *.key
 .env
 
+
+# Backup files
+*.bak
+*.bak*
+*.new
+
+# Run artifacts (generated at runtime)
+run/
+runs/
+
+# Package manager lock files
+uv.lock
+
+# Local wheel packages
+*.whl
