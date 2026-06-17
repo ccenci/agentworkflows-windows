@@ -14,6 +14,7 @@ dependencies = [
     "jsonschema>=4.21",
     "typer>=0.12",
     "agent-bus>=0.1.0",
+    "urwid>=2.6",
 ]
 
 [project.scripts]
@@ -31,6 +32,9 @@ artifacts = ["runner/schemas/*.json", "runner/prompts/*.md"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "scripts/llm-agent.sh" = "scripts/llm-agent.sh"
+
+[tool.uv.sources]
+agent-bus = { path = "agent_bus-0.1.0-py3-none-any.whl" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
