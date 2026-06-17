@@ -233,6 +233,7 @@ def execute(
                 cursor_after=cursor_after,
                 wait_slice_seconds=wait_slice,
                 control=control,
+                deadline_enabled=not interactive_enabled,
             )
             ended_at = time.time()
             stage_outcome = StageOutcome(

@@ -65,7 +65,11 @@ class BusClient:
             return
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        cmd = [self.cli, "serve", "--socket", str(self.socket_path)]
+        cmd = [
+            self.cli, "serve",
+            "--workspace", str(self.socket_path.parent),
+            "--socket", str(self.socket_path),
+        ]
         if storage_dir is not None:
             storage_dir.mkdir(parents=True, exist_ok=True)
             cmd += ["--storage", str(storage_dir)]
@@ -178,8 +182,8 @@ class BusClient:
         data.setdefault("scope", self.scope)
         return Event.from_dict(data)
 
-    def log(self, *, after: int = 0) -> list[Event]:
-        cp = self._run(["log", self.scope, "--after", str(after)])
+    def log(self, *, after: int = 0, timeout: float | None = 10.0) -> list[Event]:
+        cp = self._run(["log", self.scope, "--after", str(after)], timeout=timeout)
         if cp.returncode != 0:
             raise BusUnavailable(f"log failed: rc={cp.returncode} stderr={cp.stderr.strip()}")
         events: list[Event] = []

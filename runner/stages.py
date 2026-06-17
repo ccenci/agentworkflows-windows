@@ -93,6 +93,7 @@ class StageRunner:
         cursor_after: int,
         wait_slice_seconds: float = 30.0,
         control: Any = None,
+        deadline_enabled: bool = False,
     ) -> tuple[StageRunResult, int]:
         LOG.info("stage %s: starting", stage.id)
         outputs_dir = self.run_dir / "stages" / stage.id / "outputs"
@@ -138,7 +139,7 @@ class StageRunner:
                 )
             ]
 
-        deadline = time.monotonic() + max(stage.timeout_seconds, 1)
+        deadline = (time.monotonic() + max(stage.timeout_seconds, 1)) if deadline_enabled else None
         events_seen: list[dict[str, Any]] = []
 
         while True:
@@ -156,18 +157,22 @@ class StageRunner:
                 cursor_after = max(cursor_after, ev.seq)
                 return StageRunResult(ok=True, reason="ok", events_seen=events_seen), cursor_after
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return (
-                    StageRunResult(
-                        ok=False,
-                        reason=f"timeout after {stage.timeout_seconds}s",
-                        events_seen=events_seen,
-                    ),
-                    cursor_after,
-                )
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return (
+                        StageRunResult(
+                            ok=False,
+                            reason=f"timeout after {stage.timeout_seconds}s",
+                            events_seen=events_seen,
+                        ),
+                        cursor_after,
+                    )
+                slice_ = min(remaining, wait_slice_seconds)
+            else:
+                slice_ = wait_slice_seconds
 
-            event = self.bus.wait(after=cursor_after, timeout=min(remaining, wait_slice_seconds))
+            event = self.bus.wait(after=cursor_after, timeout=slice_)
             if event is None:
                 continue
             if control is not None and control.abort_requested.is_set():
