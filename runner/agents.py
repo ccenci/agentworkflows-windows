@@ -26,6 +26,11 @@ LOG = logging.getLogger(__name__)
 DEFAULT_COPILOT_COMMAND = [str(Path(__file__).resolve().parent.parent / "scripts" / "llm-agent.sh")]
 
 
+def agent_log_path(run_dir: Path, name: str, stream: str) -> Path:
+    """Return the canonical path for an agent's stdout or stderr log file."""
+    return run_dir / "agents" / name / f"{stream}.log"
+
+
 @dataclass
 class AgentProcess:
     spec: AgentSpec
@@ -131,8 +136,8 @@ class AgentManager:
                 LOG.info("[dry-run] would start agent %s: %s", spec.name, " ".join(shlex.quote(c) for c in cmd))
                 continue
 
-            stdout_log = open(agent_dir / "stdout.log", "ab")
-            stderr_log = open(agent_dir / "stderr.log", "ab")
+            stdout_log = open(agent_log_path(self.run_dir, spec.name, "stdout"), "ab")
+            stderr_log = open(agent_log_path(self.run_dir, spec.name, "stderr"), "ab")
             LOG.info("starting agent %s: %s", spec.name, " ".join(shlex.quote(c) for c in cmd))
             proc = subprocess.Popen(  # noqa: S603
                 cmd,
