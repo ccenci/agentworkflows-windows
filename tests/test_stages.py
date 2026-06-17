@@ -163,6 +163,7 @@ def test_progress_does_not_satisfy_completion(tmp_path: Path) -> None:
         inputs={},
         cursor_after=0,
         wait_slice_seconds=0.2,
+        deadline_enabled=True,
     )
 
     assert not result.ok
@@ -199,3 +200,67 @@ def test_progress_then_complete_completes(tmp_path: Path) -> None:
     assert result.ok
     # Verify runner emitted STAGE_COMPLETE (last emitted event)
     assert any(e.type == "STAGE_COMPLETE" and e.source == "runner" for e in bus.emitted)
+
+
+# ---------------------------------------------------------------------------
+# deadline_enabled=False tests
+# ---------------------------------------------------------------------------
+
+
+def test_deadline_disabled_does_not_timeout(tmp_path: Path) -> None:
+    """When deadline_enabled=False the stage waits indefinitely — abort ends it."""
+    import threading
+
+    bus = _StubBus([])  # no events at all
+    runner = StageRunner(run_dir=tmp_path, bus=bus)
+    wf = _minimal_workflow(tmp_path)
+    stage = _minimal_stage(timeout_seconds=1)  # would expire immediately if enabled
+
+    from runner.run import RunControl
+    control = RunControl(
+        workflow_done=threading.Event(),
+        abort_requested=threading.Event(),
+    )
+
+    def _abort_after():
+        import time
+        time.sleep(0.15)
+        control.abort_requested.set()
+
+    threading.Thread(target=_abort_after, daemon=True).start()
+
+    result, _ = runner.run(
+        workflow=wf,
+        stage=stage,
+        inputs={},
+        cursor_after=0,
+        wait_slice_seconds=0.05,
+        control=control,
+        deadline_enabled=False,
+    )
+
+    # Must be aborted, not timed-out
+    assert not result.ok
+    assert "aborted" in result.reason
+    assert "timeout" not in result.reason
+
+
+def test_deadline_disabled_completes_when_criteria_met(tmp_path: Path) -> None:
+    """deadline_enabled=False still completes normally when criteria are satisfied."""
+    complete = _make_event(201, "STAGE_COMPLETE", "architect", {"stage_id": "test-stage"})
+    bus = _StubBus([complete])
+    runner = StageRunner(run_dir=tmp_path, bus=bus)
+    wf = _minimal_workflow(tmp_path)
+    stage = _minimal_stage(timeout_seconds=1)
+
+    result, _ = runner.run(
+        workflow=wf,
+        stage=stage,
+        inputs={},
+        cursor_after=0,
+        wait_slice_seconds=0.1,
+        deadline_enabled=False,
+    )
+
+    assert result.ok
+    assert result.reason == "ok"

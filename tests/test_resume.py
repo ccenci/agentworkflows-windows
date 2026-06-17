@@ -119,7 +119,7 @@ def _run_with_fakes(tmp_path, *, resume):
 
     stages_run: list[str] = []
 
-    def _fake_stage_run(*, workflow, stage, inputs, cursor_after, wait_slice_seconds, control):
+    def _fake_stage_run(*, workflow, stage, inputs, cursor_after, wait_slice_seconds, control, deadline_enabled=True):
         # Mirror the real StageRunner.run, which creates the stage outputs dir.
         (run_dir / "stages" / stage.id / "outputs").mkdir(parents=True, exist_ok=True)
         stages_run.append(stage.id)

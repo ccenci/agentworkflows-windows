@@ -224,7 +224,7 @@ def test_emit_human_calls_bus_with_correct_args():
     bus.emit.return_value = _make_event(seq=10)
     session = _make_session(bus=bus)
     session._emit_human("ANSWER", dest="agent1", body="yes", metadata={"k": "v"})
-    bus.emit.assert_called_once_with("ANSWER", source="human", dest="agent1", body="yes", metadata={"k": "v"})
+    bus.emit.assert_called_once_with("ANSWER", source="human", dest="agent1", body="yes", metadata={"k": "v"}, interrupt=False)
 
 
 def test_broadcast_compose_uses_none_dest():
@@ -233,7 +233,7 @@ def test_broadcast_compose_uses_none_dest():
     session = _make_session(bus=bus)
     result = session._emit_human("STATUS", dest=None, body="hi", metadata=None)
     assert result is True
-    bus.emit.assert_called_once_with("STATUS", source="human", dest=None, body="hi", metadata=None)
+    bus.emit.assert_called_once_with("STATUS", source="human", dest=None, body="hi", metadata=None, interrupt=False)
 
 
 def test_emit_human_catches_bus_unavailable_and_returns_false():
@@ -306,6 +306,7 @@ def test_cmd_reply_emits_correct_correlation_metadata():
             "original_type": "QUESTION",
             "stage_id": "impl",
         },
+        interrupt=False,
     )
 
 
@@ -869,7 +870,7 @@ def test_poller_tolerates_single_transient_failure():
     control.fatal_reason = None
     bus = MagicMock()
     call_count = [0]
-    def log_side_effect(after=0):
+    def log_side_effect(after=0, timeout=10.0):
         call_count[0] += 1
         if call_count[0] == 1:
             raise BusUnavailable("hiccup")
@@ -904,7 +905,7 @@ def test_render_final_fetches_new_events_from_bus():
     session = _make_session(bus=bus, out_stream=out)
     session._last_seen_seq = 50
     session.render_final("ok")
-    bus.log.assert_called_once_with(after=50)
+    bus.log.assert_called_once_with(after=50, timeout=10.0)
     assert "WORKFLOW_COMPLETE" in out.getvalue()
 
 

@@ -401,3 +401,140 @@ def test_stage_runner_aborts_after_wait_when_abort_requested(tmp_path):
 
     assert not result.ok
     assert "aborted" in result.reason.lower()
+
+
+
+# ---------------------------------------------------------------------------
+# Interactive mode: no AGENT_READY timeout
+# ---------------------------------------------------------------------------
+
+def test_interactive_mode_does_not_fail_on_agent_ready_timeout(tmp_path):
+    """In interactive mode the AGENT_READY gate must not timeout;
+    only abort ends it when agents never become ready."""
+    from runner.run import execute
+
+    wf_path = _write_workflow(tmp_path, MINIMAL_WORKFLOW)
+    (wf_path.parent / "prompts").mkdir(exist_ok=True)
+    (wf_path.parent / "prompts" / "worker.md").write_text("Do something.", encoding="utf-8")
+    run_dir = tmp_path / "run"
+
+    # InteractiveSession is a local import inside _orchestrate; patch at source module.
+    # sys.stdin/stdout must report isatty()=True to pass the TTY pre-check.
+    captured_control: list = [None]
+
+    with patch("runner.run.BusClient") as MockBus, \
+         patch("runner.run.AgentManager") as MockMgr, \
+         patch("runner.interactive.InteractiveSession") as MockSession, \
+         patch("sys.stdin") as mock_stdin, \
+         patch("sys.stdout") as mock_stdout:
+
+        mock_stdin.isatty.return_value = True
+        mock_stdout.isatty.return_value = True
+
+        mock_bus = MagicMock()
+        MockBus.return_value = mock_bus
+        mock_bus.start_server.return_value = None
+        ev_ready = SimpleNamespace(seq=1)
+        mock_bus.emit.return_value = ev_ready
+
+        mock_mgr = MagicMock()
+        MockMgr.return_value = mock_mgr
+        mock_mgr.agents.return_value = {}
+
+        # bus.wait always returns None — agents never send AGENT_READY
+        mock_bus.wait.return_value = None
+
+        mock_session = MagicMock()
+
+        def _make_session(*args, **kwargs):
+            captured_control[0] = kwargs.get("control")
+            return mock_session
+
+        MockSession.side_effect = _make_session
+
+        def _session_run():
+            # Simulate the human quitting — signal abort so _orchestrate() exits
+            if captured_control[0] is not None:
+                captured_control[0].abort_requested.set()
+
+        mock_session.run.side_effect = _session_run
+
+        result = execute(
+            workflow_path=wf_path,
+            inputs_path=None,
+            run_dir=run_dir,
+            interactive=True,
+        )
+
+    # Must not fail with a TimeoutError even though agents never reported ready
+    assert "TimeoutError" not in (result.reason or "")
+
+
+def test_interactive_mode_stage_run_uses_deadline_disabled(tmp_path):
+    """In interactive mode, StageRunner.run must receive deadline_enabled=False."""
+    from runner.run import execute
+    from runner.stages import StageRunner
+
+    wf_path = _write_workflow(tmp_path, MINIMAL_WORKFLOW)
+    (wf_path.parent / "prompts").mkdir(exist_ok=True)
+    (wf_path.parent / "prompts" / "worker.md").write_text("Do something.", encoding="utf-8")
+    run_dir = tmp_path / "run2"
+
+    stage_run_kwargs: list[dict] = []
+
+    def capturing_run(self, **kwargs):
+        stage_run_kwargs.append(dict(kwargs))
+        # Return a successful result so _orchestrate() exits cleanly
+        from types import SimpleNamespace as NS
+        return NS(ok=True, reason="ok", events_seen=[]), kwargs.get("cursor_after", 0) + 1
+
+    with patch("runner.run.BusClient") as MockBus, \
+         patch("runner.run.AgentManager") as MockMgr, \
+         patch("runner.interactive.InteractiveSession") as MockSession, \
+         patch("sys.stdin") as mock_stdin, \
+         patch("sys.stdout") as mock_stdout, \
+         patch.object(StageRunner, "run", capturing_run):
+
+        mock_stdin.isatty.return_value = True
+        mock_stdout.isatty.return_value = True
+
+        mock_bus = MagicMock()
+        MockBus.return_value = mock_bus
+        mock_bus.start_server.return_value = None
+        ev = SimpleNamespace(seq=1)
+        mock_bus.emit.return_value = ev
+
+        mock_mgr = MagicMock()
+        MockMgr.return_value = mock_mgr
+        mock_mgr.agents.return_value = {}
+        mock_mgr.liveness_failures.return_value = []
+
+        ready_ev = SimpleNamespace(
+            seq=2, type="AGENT_READY", source="worker",
+            dest=None, body="", interrupt=False, metadata={}, timestamp=""
+        )
+        call_count = [0]
+
+        def wait_side_effect(**kwargs):
+            call_count[0] += 1
+            # Return AGENT_READY on the first call so the ready gate is satisfied
+            if call_count[0] == 1:
+                return ready_ev
+            return None
+
+        mock_bus.wait.side_effect = wait_side_effect
+
+        mock_session = MagicMock()
+        MockSession.return_value = mock_session
+        mock_session.run.return_value = None
+
+        execute(
+            workflow_path=wf_path,
+            inputs_path=None,
+            run_dir=run_dir,
+            interactive=True,
+        )
+
+    # At least one StageRunner.run call must have deadline_enabled=False
+    deadline_values = [kw.get("deadline_enabled") for kw in stage_run_kwargs]
+    assert False in deadline_values, f"Expected deadline_enabled=False, got {stage_run_kwargs}"
