@@ -4,7 +4,6 @@ Provides:
 - A full-screen urwid TUI (when stdout is a real TTY) with:
     Bus view  — scrollable event table; ENTER=detail, r=reply, c=compose
     Agent view — per-agent status table; ENTER=log tail
-- A plain-text REPL fallback (non-TTY or urwid unavailable)
 
 Architecture
 ------------
@@ -12,13 +11,9 @@ Architecture
   seconds with its own cursor and enqueues events for the main thread.
 - **TUI driver** (main thread): urwid MainLoop with 0.1 s alarm to drain
   the event queue and refresh the display.
-- **REPL fallback** (main thread): select()-based line-by-line REPL.
 
 This module imports only bus.py and the standard library; urwid is imported
 lazily inside _run_tui().  It must not import run.py, stages.py, or agents.py.
-
-NOTE: The select()-based REPL targets POSIX/Linux only.
-      Windows is out of scope for this iteration.
 """
 
 from __future__ import annotations
@@ -122,7 +117,7 @@ class InteractiveSession:
 
     Call sequence (owned by execute() in run.py):
         session.start()          – launch the background event-poller thread
-        session.run()            – main-thread REPL; blocks until workflow done or human quits
+        session.run()            – main-thread TUI; blocks until workflow done or human quits
         session.stop()           – signal + join the poller; call before bus.stop_server()
         session.render_final(r)  – final synchronous drain + outcome print; call after terminal
                                    event is emitted, before bus.stop_server()
@@ -194,42 +189,14 @@ class InteractiveSession:
         self._poller.start()
 
     def run(self) -> None:
-        """Main-thread UI.  Routes to the urwid TUI when stdin/stdout are real TTYs,
-        otherwise falls back to the plain-text REPL."""
+        """Main-thread UI. Requires a TTY and runs the urwid TUI."""
         is_tty = (
             hasattr(self.out_stream, "isatty") and self.out_stream.isatty()
             and hasattr(self.in_stream, "isatty") and self.in_stream.isatty()
         )
-        if is_tty:
-            try:
-                self._run_tui()
-                return
-            except Exception as exc:  # noqa: BLE001
-                LOG.warning("TUI failed, falling back to REPL: %s", exc)
-        self._run_repl()
-
-    def _run_repl(self) -> None:
-        """Plain-text REPL. Returns when the workflow finishes or the human quits."""
-        self._write_line("=== Interactive mode active. Type 'help' for commands. ===")
-        while not self.control.workflow_done.is_set():
-            self._drain_queue_and_render()
-            try:
-                r, _, _ = select.select([self.in_stream], [], [], self.poll_interval)
-            except (OSError, ValueError):
-                self._quit()
-                break
-            if r:
-                try:
-                    line = self.in_stream.readline()
-                except OSError:
-                    self._quit()
-                    break
-                if line == "":  # EOF / Ctrl-D
-                    self._quit()
-                    break
-                self._dispatch(line.strip())
-        self._drain_queue_and_render()
-        self._write_line("=== Workflow ended. ===")
+        if not is_tty:
+            raise RuntimeError("interactive session requires TTY stdin/stdout")
+        self._run_tui()
 
     def stop(self) -> None:
         """Signal and join the poller thread. Call before bus.stop_server()."""

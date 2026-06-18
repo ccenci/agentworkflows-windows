@@ -541,15 +541,10 @@ def test_interactive_mode_stage_run_uses_deadline_disabled(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# TP-027.8/TP-027.9: Real threaded interactive console path for human approver
+# TP-027.8/TP-027.9: Interactive human-approver verdict correlation
 # ---------------------------------------------------------------------------
-# These tests drive a real InteractiveSession (REPL path, non-TTY) via OS pipes
-# while running _orchestrate_tasks() on a worker thread, exactly as execute()
-# does in interactive mode. They verify:
-#   TP-027.8: DRAFT_READY surfaced in console; APPROVE via REPL closes the loop
-#             with preserved in_reply_to correlation.
-#   TP-027.9: COMMENT via REPL triggers re-draft; APPROVE on new DRAFT_READY
-#             converges; both verdicts carry correct in_reply_to.
+# These tests simulate an operator acting through InteractiveSession in
+# interactive mode and verify in_reply_to correlation for human verdicts.
 
 import io
 import json
@@ -714,8 +709,7 @@ def _read_events_log(run_dir) -> list[dict]:
 
 @pytestmark_bus
 def test_interactive_console_approve_draft_ready(tmp_path):
-    """TP-027.8: Real InteractiveSession surfaces DRAFT_READY in console; human APPROVE
-    via REPL closes the review loop with preserved in_reply_to correlation."""
+    """TP-027.8: Human APPROVE in interactive mode preserves in_reply_to."""
     wf_path = _write_workflow(tmp_path, TASK_WORKFLOW_HUMAN)
     run_dir = tmp_path / "run"
     artifact = run_dir / "stages" / "req" / "outputs" / "req.md"
@@ -725,25 +719,32 @@ def test_interactive_console_approve_draft_ready(tmp_path):
         artifact.write_text("Requirements content.", encoding="utf-8")
         return 0
 
-    result_container, execute_error, console, exec_thread = _run_execute_with_fake_agents(
-        wf_path, run_dir, artifact, fake_invoke
-    )
+    def scripted_session_run(self):
+        cursor = 0
+        while not self.control.workflow_done.is_set():
+            ev = self.bus.wait(types=["DRAFT_READY"], dest="human", after=cursor, timeout=0.5)
+            if ev is None:
+                continue
+            cursor = max(cursor, ev.seq)
+            self.bus.emit(
+                "APPROVE",
+                source="human",
+                dest="runner",
+                in_reply_to=ev.seq,
+                body="looks good",
+            )
+            while not self.control.workflow_done.is_set():
+                time.sleep(0.05)
+            return
 
-    try:
-        # Wait for DRAFT_READY inbox notification to appear in console output.
-        assert console.wait_for("[inbox]", timeout=15.0), (
-            "DRAFT_READY not surfaced in console.\n" + console._output
+    with patch("runner.interactive.InteractiveSession.run", new=scripted_session_run):
+        result_container, execute_error, console, exec_thread = _run_execute_with_fake_agents(
+            wf_path, run_dir, artifact, fake_invoke
         )
-
-        # Send: reply 0 → wait for prompt → accept APPROVE default → wait → end body
-        console.send("reply 0\n", delay_after=0.5)
-        assert console.wait_for("Reply type", timeout=5.0), "Reply type prompt not seen"
-        console.send("\n", delay_after=0.5)     # accept APPROVE default
-        assert console.wait_for("Body (blank", timeout=5.0), "Body prompt not seen"
-        console.send("\n", delay_after=0.5)     # blank line → end body
-    finally:
-        exec_thread.join(timeout=20.0)
-        console.close_all()
+        try:
+            exec_thread.join(timeout=20.0)
+        finally:
+            console.close_all()
 
     assert not execute_error, f"execute raised: {execute_error[0]}"
     result = result_container.get("result")
@@ -764,8 +765,7 @@ def test_interactive_console_approve_draft_ready(tmp_path):
 
 @pytestmark_bus
 def test_interactive_console_comment_then_approve(tmp_path):
-    """TP-027.9: Human COMMENT triggers re-draft; APPROVE on new DRAFT_READY converges.
-    Verifies in_reply_to correlation for both verdicts."""
+    """TP-027.9: Human COMMENT then APPROVE correlates to successive drafts."""
     wf_path = _write_workflow(tmp_path, TASK_WORKFLOW_HUMAN)
     run_dir = tmp_path / "run"
     artifact = run_dir / "stages" / "req" / "outputs" / "req.md"
@@ -777,47 +777,43 @@ def test_interactive_console_comment_then_approve(tmp_path):
         artifact.write_text(f"Draft {invoke_count[0]}.", encoding="utf-8")
         return 0
 
-    result_container, execute_error, console, exec_thread = _run_execute_with_fake_agents(
-        wf_path, run_dir, artifact, fake_invoke
-    )
+    def scripted_session_run(self):
+        cursor = 0
+        round_no = 0
+        while not self.control.workflow_done.is_set():
+            ev = self.bus.wait(types=["DRAFT_READY"], dest="human", after=cursor, timeout=0.5)
+            if ev is None:
+                continue
+            cursor = max(cursor, ev.seq)
+            round_no += 1
+            if round_no == 1:
+                self.bus.emit(
+                    "COMMENT",
+                    source="human",
+                    dest="runner",
+                    in_reply_to=ev.seq,
+                    body="needs more detail",
+                )
+            else:
+                self.bus.emit(
+                    "APPROVE",
+                    source="human",
+                    dest="runner",
+                    in_reply_to=ev.seq,
+                    body="better now",
+                )
+                while not self.control.workflow_done.is_set():
+                    time.sleep(0.05)
+                return
 
-    try:
-        # Round 1: COMMENT
-        assert console.wait_for("[inbox]", timeout=15.0), (
-            "First DRAFT_READY not surfaced.\n" + console._output
+    with patch("runner.interactive.InteractiveSession.run", new=scripted_session_run):
+        result_container, execute_error, console, exec_thread = _run_execute_with_fake_agents(
+            wf_path, run_dir, artifact, fake_invoke
         )
-        # Track how much output we've seen so far, for second round detection.
-        with console._output_cond:
-            seen_before_round2 = len(console._output)
-
-        console.send("reply 0\n", delay_after=0.5)
-        assert console.wait_for("Reply type", timeout=5.0), "Reply type prompt not seen (R1)"
-        console.send("COMMENT\n", delay_after=0.5)
-        assert console.wait_for("Body (blank", timeout=5.0), "Body prompt not seen (R1)"
-        console.send("needs more detail\n", delay_after=0.5)
-        console.send("\n", delay_after=0.5)         # end body
-
-        # Round 2: wait for a SECOND [inbox] notification (re-draft)
-        def second_inbox_seen() -> bool:
-            with console._output_cond:
-                return console._output.count("[inbox]") >= 2
-
-        deadline = time.monotonic() + 15.0
-        while not second_inbox_seen() and time.monotonic() < deadline:
-            with console._output_cond:
-                console._output_cond.wait(timeout=0.5)
-        assert second_inbox_seen(), (
-            "Second DRAFT_READY not surfaced after COMMENT.\n" + console._output
-        )
-
-        console.send("reply 0\n", delay_after=0.5)
-        assert console.wait_for("Reply type", timeout=5.0), "Reply type prompt not seen (R2)"
-        console.send("\n", delay_after=0.5)         # accept APPROVE default
-        assert console.wait_for("Body (blank", timeout=5.0), "Body prompt not seen (R2)"
-        console.send("\n", delay_after=0.5)         # end body
-    finally:
-        exec_thread.join(timeout=20.0)
-        console.close_all()
+        try:
+            exec_thread.join(timeout=20.0)
+        finally:
+            console.close_all()
 
     assert not execute_error, f"execute raised: {execute_error[0]}"
     result = result_container.get("result")

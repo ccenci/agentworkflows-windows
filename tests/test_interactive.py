@@ -515,40 +515,45 @@ def test_poller_enqueues_events():
 
 
 # ---------------------------------------------------------------------------
-# Session run exits when workflow_done is set
+# Session run routing
 # ---------------------------------------------------------------------------
 
-def test_session_run_exits_on_workflow_done():
-    bus = MagicMock()
-    bus.log.return_value = []
-    control = _make_control()
-    r_fd, w_fd = os.pipe()
-    in_stream = os.fdopen(r_fd, "r", buffering=1)
-    out = io.StringIO()
+def test_session_run_requires_tty_streams():
+    session = InteractiveSession(
+        bus=MagicMock(),
+        control=_make_control(),
+        run_id="test",
+        in_stream=io.StringIO(),
+        out_stream=io.StringIO(),
+    )
+    with pytest.raises(RuntimeError, match="requires TTY"):
+        session.run()
+
+
+def test_session_run_invokes_tui_when_tty(monkeypatch):
+    class _TTYIn(io.StringIO):
+        def isatty(self):
+            return True
+
+    class _TTYOut(io.StringIO):
+        def isatty(self):
+            return True
 
     session = InteractiveSession(
-        bus=bus,
-        control=control,
+        bus=MagicMock(),
+        control=_make_control(),
         run_id="test",
-        in_stream=in_stream,
-        out_stream=out,
-        poll_interval=0.05,
+        in_stream=_TTYIn(),
+        out_stream=_TTYOut(),
     )
-    session.start()
+    called = {"tui": False}
 
-    t = threading.Thread(target=session.run)
-    t.start()
+    def _fake_run_tui():
+        called["tui"] = True
 
-    time.sleep(0.1)
-    control.workflow_done.set()  # simulate workflow completion
-
-    t.join(timeout=2.0)
-    session.stop()
-    os.close(w_fd)
-    in_stream.close()
-
-    assert not t.is_alive(), "session.run() should exit when workflow_done is set"
-    assert "ended" in out.getvalue().lower()
+    monkeypatch.setattr(session, "_run_tui", _fake_run_tui)
+    session.run()
+    assert called["tui"] is True
 
 
 # ---------------------------------------------------------------------------

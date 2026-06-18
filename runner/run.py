@@ -25,6 +25,43 @@ from .workspace import GitWorkspace
 LOG = logging.getLogger(__name__)
 
 
+def _load_resume_run_id(run_dir: Path, workflow_name: str) -> str | None:
+    summary_path = run_dir / "summary.json"
+    if summary_path.exists():
+        try:
+            data = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            data = None
+        if isinstance(data, dict):
+            if data.get("workflow") == workflow_name and isinstance(data.get("run_id"), str):
+                return data["run_id"]
+
+    scope_path = run_dir / "scope.txt"
+    if scope_path.exists():
+        try:
+            scope = scope_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            scope = ""
+        prefix = f"{workflow_name}."
+        if scope.startswith(prefix):
+            rid = scope[len(prefix):]
+            if rid:
+                return rid
+
+    storage = run_dir / "bus" / "storage"
+    if storage.exists():
+        prefix = f"{workflow_name}."
+        matches = sorted(storage.glob(f"{workflow_name}.*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in matches:
+            name = p.name
+            if not (name.startswith(prefix) and name.endswith(".jsonl")):
+                continue
+            rid = name[len(prefix):-len(".jsonl")]
+            if rid:
+                return rid
+    return None
+
+
 def _git_toplevel(start: Path) -> Path | None:
     import subprocess
 
@@ -162,7 +199,8 @@ def execute(
 
     run_dir = run_dir.resolve()
     _ensure_run_dir(run_dir)
-    run_id = uuid.uuid4().hex[:12]
+    resumed_run_id = _load_resume_run_id(run_dir, workflow.name) if resume else None
+    run_id = resumed_run_id or uuid.uuid4().hex[:12]
     scope = f"{workflow.name}.{run_id}"
     bus_socket = run_dir / "bus" / "bus.sock"
     events_log = run_dir / "bus" / "events.jsonl"
@@ -177,6 +215,7 @@ def execute(
     (run_dir / "inputs.normalized.json").write_text(
         json.dumps(inputs, indent=2, sort_keys=True), encoding="utf-8"
     )
+    (run_dir / "scope.txt").write_text(scope + "\n", encoding="utf-8")
 
     bus = BusClient(scope=scope, socket_path=bus_socket)
     agent_mgr = AgentManager(run_dir=run_dir)
@@ -445,7 +484,7 @@ def execute(
         session.start()
         worker = threading.Thread(target=_worker_main, args=(orchestrate,), daemon=False, name="orchestration")
         worker.start()
-        session.run()           # main-thread REPL; returns on workflow_done or quit
+        session.run()           # main-thread TUI; returns on workflow_done or quit
         session.stop()          # join poller before server teardown
         worker.join()           # wait for orchestration to finish (≤1 s abort latency)
         if "error" in control.outcome:
