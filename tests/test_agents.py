@@ -71,18 +71,27 @@ def test_render_bootstrap_substitutes_fields(tmp_path):
 
 def test_render_bootstrap_self_contained_without_extra(tmp_path):
     result = _render(tmp_path, extra_prompt=None)
-    assert "agent-bus wait" in result
-    assert "STAGE_INSTRUCTION" in result
-    assert "outputs_dir" in result
-    assert "STAGE_COMPLETE" in result
+    assert "agent-bus emit" in result
+    assert "The runner drives the loop" in result
+    assert "APPROVE" in result
+    assert "COMMENT" in result
+    assert "ANSWER" in result
     assert "STAGE_FAILED" in result
     assert "WORKFLOW_COMPLETE" in result
     assert "Secrets" in result or "secrets" in result or "API keys" in result
 
 
+def test_render_bootstrap_emit_only_contract(tmp_path):
+    result = _render(tmp_path, extra_prompt=None)
+    # The agent must NOT be told to own a wait loop anymore.
+    assert "agent-bus wait" not in result
+    assert "AGENT_READY" not in result
+    assert "never poll" in result.lower() or "not" in result.lower()
+
+
 def test_render_bootstrap_orders_runner_before_workflow(tmp_path):
     result = _render(tmp_path, extra_prompt="WORKFLOW_SENTINEL")
-    runner_pos = result.find("agent-bus wait")
+    runner_pos = result.find("agent-bus emit")
     sentinel_pos = result.find("WORKFLOW_SENTINEL")
     assert runner_pos != -1
     assert sentinel_pos != -1
@@ -128,7 +137,7 @@ def test_agent_guide_runner_section_names_agent_ready_before_bus_wait():
     assert agent_ready_pos < bus_pos or bus_pos == -1
 
 
-def test_render_bootstrap_includes_agent_ready_startup(tmp_path):
+def test_render_bootstrap_includes_emit_only_runner_section(tmp_path):
     agent_name = "architect"
     result = render_bootstrap(
         workflow=_make_workflow(tmp_path),
@@ -139,9 +148,9 @@ def test_render_bootstrap_includes_agent_ready_startup(tmp_path):
         events_log=Path("/fake/events.jsonl"),
         extra_prompt="WORKFLOW_SENTINEL_XYZ",
     )
-    assert "AGENT_READY" in result
-    assert result.rfind("AGENT_READY") > result.rfind("## Rules")
-    assert result.find("AGENT_READY") < result.find(BOOTSTRAP_TRANSITION)
-    assert result.find("AGENT_READY") < result.find("WORKFLOW_SENTINEL_XYZ")
+    # Runner-provided contract appears before the workflow-specific section.
+    assert "The runner drives the loop" in result
+    assert result.find("The runner drives the loop") < result.find(BOOTSTRAP_TRANSITION)
+    assert result.find("The runner drives the loop") < result.find("WORKFLOW_SENTINEL_XYZ")
     assert f"--source '{agent_name}'" in result
     assert "{agent_name}" not in result

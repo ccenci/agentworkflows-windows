@@ -25,6 +25,11 @@ LOG = logging.getLogger(__name__)
 
 DEFAULT_COPILOT_COMMAND = [str(Path(__file__).resolve().parent.parent / "scripts" / "llm-agent.sh")]
 
+# One-shot, single-turn invocation used by the Ralph loop (P3+). Unlike
+# llm-agent.sh it runs the agent for exactly one turn and exits — the runner
+# owns the loop.
+DEFAULT_INVOKE_COMMAND = [str(Path(__file__).resolve().parent.parent / "scripts" / "agent-once.sh")]
+
 
 def agent_log_path(run_dir: Path, name: str, stream: str) -> Path:
     """Return the canonical path for an agent's stdout or stderr log file."""
@@ -88,13 +93,100 @@ def render_bootstrap(
 
 
 class AgentManager:
-    def __init__(self, run_dir: Path, copilot_command: list[str] | None = None) -> None:
+    def __init__(self, run_dir: Path, copilot_command: list[str] | None = None, invoke_command: list[str] | None = None) -> None:
         self.run_dir = run_dir
         self.copilot_command = copilot_command or DEFAULT_COPILOT_COMMAND
+        self.invoke_command = invoke_command or DEFAULT_INVOKE_COMMAND
         self._agents: dict[str, AgentProcess] = {}
+        self._registry: dict[str, dict[str, str]] = {}
+        self._bootstrap: dict[str, str] = {}
+        self._bootstrapped: set[str] = set()
 
     def agents(self) -> dict[str, AgentProcess]:
         return dict(self._agents)
+
+    # -- Ralph-loop invocation model (runner owns the loop) ------------------
+
+    def register_all(
+        self,
+        *,
+        workflow: Workflow,
+        run_id: str,
+        scope: str,
+        bus_socket: Path,
+        events_log: Path,
+        workspace: Path | None = None,
+    ) -> None:
+        """Prepare per-agent environment + bootstrap without starting a process.
+
+        Agents are later run one turn at a time via invoke_once(). The bootstrap
+        is written for audit and prepended on the agent's first turn by the
+        caller (the stage machine assembles the per-task prompt)."""
+        for spec in workflow.agents:
+            extra = None
+            if spec.bootstrap_prompt_file:
+                extra_path = (workflow.source_path.parent / spec.bootstrap_prompt_file).resolve()
+                extra = _read_text(extra_path)
+            prompt = render_bootstrap(
+                workflow=workflow,
+                agent=spec,
+                run_id=run_id,
+                scope=scope,
+                bus_socket=bus_socket,
+                events_log=events_log,
+                extra_prompt=extra,
+            )
+            agent_dir = self.run_dir / "agents" / spec.name
+            agent_dir.mkdir(parents=True, exist_ok=True)
+            (agent_dir / "bootstrap.md").write_text(prompt, encoding="utf-8")
+
+            env = self._build_env(spec)
+            env["AGENTIC_SCOPE"] = scope
+            env["AGENTIC_BUS_SOCKET"] = str(bus_socket)
+            env["AGENTIC_RUN_ID"] = run_id
+            env["AGENTIC_RUN_DIR"] = str(self.run_dir)
+            if workspace is not None:
+                env["AGENTIC_WORKSPACE"] = str(workspace)
+            self._registry[spec.name] = env
+            self._bootstrap[spec.name] = prompt
+
+    def invoke_once(self, name: str, prompt: str) -> int:
+        """Run one agent turn with the given prompt, blocking until it exits.
+
+        Returns the process return code. The agent's persistent Copilot session
+        is reused across calls (memory continuity, RL-013), but correctness comes
+        from the runner's structural checks — never the agent self-deciding done."""
+        env = self._registry.get(name)
+        if env is None:
+            raise KeyError(f"agent {name!r} not registered; call register_all() first")
+        agent_dir = self.run_dir / "agents" / name
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        # Prepend the bootstrap (identity, scope, emit contract) on the first turn.
+        # The persistent session keeps it in context for later turns.
+        if name not in self._bootstrapped and self._bootstrap.get(name):
+            prompt = self._bootstrap[name] + BOOTSTRAP_TRANSITION + prompt
+            self._bootstrapped.add(name)
+        cmd = list(self.invoke_command)
+        LOG.info("invoking agent %s for one turn", name)
+        with open(agent_log_path(self.run_dir, name, "stdout"), "ab") as out, \
+                open(agent_log_path(self.run_dir, name, "stderr"), "ab") as err:
+            proc = subprocess.Popen(  # noqa: S603
+                cmd,
+                stdin=subprocess.PIPE,
+                stdout=out,
+                stderr=err,
+                env=env,
+                cwd=env.get("AGENTIC_WORKSPACE", str(self.run_dir)),
+                start_new_session=True,
+            )
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(prompt.encode("utf-8"))
+                proc.stdin.flush()
+                proc.stdin.close()
+            except BrokenPipeError:
+                LOG.warning("agent %s closed stdin before prompt finished", name)
+            return proc.wait()
 
     def start_all(
         self,

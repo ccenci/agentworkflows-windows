@@ -105,3 +105,122 @@ def test_normalize_inputs_supplied(tmp_path):
     wf = load_workflow(p)
     out = normalize_inputs(wf, {"target": "x"})
     assert out == {"target": "x"}
+
+
+# ---------------------------------------------------------------------------
+# Ralph-loop task model (RL-002, RL-012, RL-016, RL-017)
+# ---------------------------------------------------------------------------
+
+TASK_DOC = """\
+apiVersion: agentic.ciena.com/v1
+kind: Workflow
+metadata:
+  name: demo
+agents:
+  - name: po
+    model:
+      name: dummy
+  - name: arch
+    model:
+      name: dummy
+  - name: qa
+    model:
+      name: dummy
+stages:
+  - id: requirements
+    tasks:
+      - agent: po
+        type: producer
+        artifact: stages/requirements/outputs/requirements.md
+        instructions: prompts/po.md
+        approvals: [arch, qa]
+        dod:
+          - kind: file
+            path: stages/requirements/outputs/requirements.md
+            min_bytes: 100
+      - agent: arch
+        type: reviewer
+        reviews: po
+        instructions: prompts/arch.md
+      - agent: qa
+        type: responder
+        answers: [QUESTION]
+        instructions: prompts/qa.md
+"""
+
+
+def test_load_task_based_stage(tmp_path):
+    from runner.workflow import Archetype
+
+    p = write_yaml(tmp_path, TASK_DOC)
+    wf = load_workflow(p)
+    stage = wf.stages[0]
+    assert [t.agent for t in stage.tasks] == ["po", "arch", "qa"]
+    assert stage.agents == ["po", "arch", "qa"]
+    prod = stage.producer
+    assert prod is not None
+    assert prod.archetype is Archetype.PRODUCER
+    assert prod.approvals == ("arch", "qa")
+    assert len(prod.dod) == 1
+    assert prod.dod[0].kind == "file"
+    assert prod.dod[0].params["min_bytes"] == 100
+
+
+def test_two_producers_rejected(tmp_path):
+    bad = TASK_DOC.replace(
+        "      - agent: arch\n        type: reviewer\n        reviews: po\n",
+        "      - agent: arch\n        type: producer\n        artifact: x.md\n        dod:\n          - kind: file\n            path: x.md\n",
+    )
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_zero_producers_rejected(tmp_path):
+    bad = TASK_DOC.replace(
+        "      - agent: po\n        type: producer\n        artifact: stages/requirements/outputs/requirements.md\n        instructions: prompts/po.md\n        approvals: [arch, qa]\n        dod:\n          - kind: file\n            path: stages/requirements/outputs/requirements.md\n            min_bytes: 100\n",
+        "      - agent: po\n        type: responder\n        answers: [QUESTION]\n",
+    )
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_producer_without_dod_rejected(tmp_path):
+    bad = TASK_DOC.replace(
+        "        dod:\n          - kind: file\n            path: stages/requirements/outputs/requirements.md\n            min_bytes: 100\n",
+        "",
+    )
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_reviewer_without_reviews_rejected(tmp_path):
+    bad = TASK_DOC.replace("        reviews: po\n", "")
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_approval_referencing_non_task_agent_rejected(tmp_path):
+    bad = TASK_DOC.replace("approvals: [arch, qa]", "approvals: [arch, ghost]")
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_unknown_archetype_rejected(tmp_path):
+    bad = TASK_DOC.replace("type: responder", "type: wizard")
+    p = write_yaml(tmp_path, bad)
+    with pytest.raises(WorkflowError):
+        load_workflow(p)
+
+
+def test_bound_defaults_present(tmp_path):
+    p = write_yaml(tmp_path, TASK_DOC)
+    wf = load_workflow(p)
+    assert wf.defaults.reprompt_cap == 3
+    assert wf.defaults.review_round_cap == 3
+    assert wf.defaults.command_timeout_seconds == 600
+

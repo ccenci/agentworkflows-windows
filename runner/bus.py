@@ -14,10 +14,33 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 
 LOG = logging.getLogger(__name__)
+
+
+def _as_int_list(value: Iterable[int] | int | None) -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, int):
+        return [value]
+    return list(value)
+
+
+def _socket_alive(path: Path, timeout: float = 0.5) -> bool:
+    """Return True if a Unix socket at `path` accepts a connection."""
+    import socket as _socket
+
+    s = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    try:
+        s.connect(str(path))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
 
 
 @dataclass(frozen=True)
@@ -31,6 +54,8 @@ class Event:
     interrupt: bool
     metadata: dict[str, Any]
     scope: str
+    in_reply_to: int | None = None
+    idempotency_key: str | None = None
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Event":
@@ -44,6 +69,8 @@ class Event:
             interrupt=bool(d.get("interrupt", False)),
             metadata=d.get("metadata") or {},
             scope=str(d.get("scope", "")),
+            in_reply_to=d.get("in_reply_to"),
+            idempotency_key=d.get("idempotency_key"),
         )
 
 
@@ -65,6 +92,20 @@ class BusClient:
             return
         self.socket_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # A reused run directory can leave a stale socket file from a previous
+        # run. If it is not connectable it is dead — remove it so (a) we wait for
+        # OUR freshly launched server rather than returning on the stale file,
+        # and (b) the new server can bind. A live socket means another server is
+        # already using this run directory; refuse rather than clobber it.
+        if self.socket_path.exists():
+            if _socket_alive(self.socket_path):
+                raise BusUnavailable(
+                    f"a live agent-bus server is already listening at {self.socket_path}; "
+                    f"is another run using this run directory?"
+                )
+            self.socket_path.unlink()
+
         cmd = [
             self.cli, "serve",
             "--workspace", str(self.socket_path.parent),
@@ -80,17 +121,22 @@ class BusClient:
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-        # wait for socket to appear
+        # Wait until the server is actually connectable — not merely until the
+        # socket file exists. The server only binds after initializing storage,
+        # and a dead socket file would otherwise let us return prematurely.
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
-            if self.socket_path.exists():
-                return
             if self._server_proc.poll() is not None:
                 raise BusUnavailable(
-                    f"agent-bus server exited with code {self._server_proc.returncode}"
+                    f"agent-bus server exited with code {self._server_proc.returncode}; "
+                    f"see {log_path}"
                 )
+            if self.socket_path.exists() and _socket_alive(self.socket_path):
+                return
             time.sleep(0.1)
-        raise BusUnavailable(f"agent-bus socket did not appear at {self.socket_path}")
+        raise BusUnavailable(
+            f"agent-bus server did not become reachable at {self.socket_path}; see {log_path}"
+        )
 
     def stop_server(self) -> None:
         if self._server_proc is None:
@@ -130,6 +176,8 @@ class BusClient:
         body: str | None = None,
         metadata: dict[str, Any] | None = None,
         interrupt: bool = False,
+        in_reply_to: int | None = None,
+        idempotency_key: str | None = None,
     ) -> Event:
         args = ["emit", self.scope, event_type, "--source", source]
         if dest:
@@ -140,6 +188,10 @@ class BusClient:
             args += ["--metadata", json.dumps(metadata)]
         if interrupt:
             args += ["--interrupt"]
+        if in_reply_to is not None:
+            args += ["--in-reply-to", str(in_reply_to)]
+        if idempotency_key is not None:
+            args += ["--idempotency-key", idempotency_key]
         cp = self._run(args)
         if cp.returncode != 0:
             raise BusUnavailable(f"emit failed: rc={cp.returncode} stderr={cp.stderr.strip()}")
@@ -155,6 +207,7 @@ class BusClient:
         source: str | None = None,
         dest: str | None = None,
         after: int = 0,
+        in_reply_to: Iterable[int] | int | None = None,
         timeout: float | None = None,
     ) -> Event | None:
         """Block for one matching event. Returns None on timeout."""
@@ -165,6 +218,8 @@ class BusClient:
             args += ["--source", source]
         if dest:
             args += ["--dest", dest]
+        for r in _as_int_list(in_reply_to):
+            args += ["--in-reply-to", str(r)]
         if timeout is not None:
             args += ["--timeout", str(timeout)]
         # subprocess timeout is a hard upper bound; add some slack
@@ -182,8 +237,26 @@ class BusClient:
         data.setdefault("scope", self.scope)
         return Event.from_dict(data)
 
-    def log(self, *, after: int = 0, timeout: float | None = 10.0) -> list[Event]:
-        cp = self._run(["log", self.scope, "--after", str(after)], timeout=timeout)
+    def log(
+        self,
+        *,
+        after: int = 0,
+        types: Iterable[str] | None = None,
+        source: str | None = None,
+        dest: str | None = None,
+        in_reply_to: Iterable[int] | int | None = None,
+        timeout: float | None = 10.0,
+    ) -> list[Event]:
+        args = ["log", self.scope, "--after", str(after)]
+        for t in types or []:
+            args += ["--type", t]
+        if source:
+            args += ["--source", source]
+        if dest:
+            args += ["--dest", dest]
+        for r in _as_int_list(in_reply_to):
+            args += ["--in-reply-to", str(r)]
+        cp = self._run(args, timeout=timeout)
         if cp.returncode != 0:
             raise BusUnavailable(f"log failed: rc={cp.returncode} stderr={cp.stderr.strip()}")
         events: list[Event] = []
@@ -198,3 +271,70 @@ class BusClient:
             d.setdefault("scope", self.scope)
             events.append(Event.from_dict(d))
         return events
+
+    def find_reply(
+        self,
+        *,
+        source: str,
+        types: Iterable[str],
+        in_reply_to: int,
+        after: int = 0,
+    ) -> Event | None:
+        """Return the latest event from `source` of one of `types` replying to
+        `in_reply_to`, or None. Used for structural exit checks (RL-006)."""
+        matches = self.log(
+            after=after,
+            types=list(types),
+            source=source,
+            in_reply_to=in_reply_to,
+        )
+        return matches[-1] if matches else None
+
+    def tail(
+        self,
+        *,
+        after: int | None = None,
+        types: Iterable[str] | None = None,
+        source: str | None = None,
+        dest: str | None = None,
+        in_reply_to: Iterable[int] | int | None = None,
+    ) -> Iterator[Event]:
+        """Stream matching events as they arrive until the scope completes or the
+        generator is closed. Wraps `agent-bus tail`."""
+        args = [self.cli, "tail", self.scope]
+        for t in types or []:
+            args += ["--type", t]
+        if source:
+            args += ["--source", source]
+        if dest:
+            args += ["--dest", dest]
+        for r in _as_int_list(in_reply_to):
+            args += ["--in-reply-to", str(r)]
+        if after is not None:
+            args += ["--after", str(after)]
+        args += ["--socket", str(self.socket_path)]
+        proc = subprocess.Popen(  # noqa: S603
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+        )
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                d.setdefault("scope", self.scope)
+                yield Event.from_dict(d)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()

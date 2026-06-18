@@ -17,11 +17,39 @@ import yaml
 
 from .agents import AgentManager
 from .bus import BusClient
-from .stages import StageRunner
+from .stages import StageRunner, TaskStageRunner
 from .workflow import Workflow, load_workflow, normalize_inputs
+from .workspace import GitWorkspace
 
 
 LOG = logging.getLogger(__name__)
+
+
+def _git_toplevel(start: Path) -> Path | None:
+    import subprocess
+
+    cp = subprocess.run(  # noqa: S603
+        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if cp.returncode != 0:
+        return None
+    return Path(cp.stdout.strip())
+
+
+def _is_task_based(workflow: Workflow) -> bool:
+    return bool(workflow.stages) and all(s.tasks for s in workflow.stages)
+
+
+def _needs_workspace(workflow: Workflow) -> bool:
+    return any(
+        c.kind in {"diff", "command"}
+        for s in workflow.stages
+        for t in s.tasks
+        for c in t.dod
+    )
 
 
 def _as_bool(v: Any) -> bool:
@@ -279,6 +307,103 @@ def execute(
         result.ok = True
         result.reason = "ok"
 
+    def _orchestrate_tasks() -> None:
+        """Ralph-loop orchestration for task-based workflows (RL-001..RL-019)."""
+        nonlocal result
+        bus.emit(
+            "WORKFLOW_START",
+            source="runner",
+            body=f"Workflow {workflow.name} starting.",
+            metadata={"workflow": workflow.name, "run_id": run_id, "agents": [a.name for a in workflow.agents]},
+        )
+
+        workspace: GitWorkspace | None = None
+        if _needs_workspace(workflow):
+            repo_root = _git_toplevel(Path.cwd())
+            if repo_root is None:
+                raise RuntimeError("workspace required (diff/command checks) but not inside a git repository")
+            workspace = GitWorkspace.create(
+                source_repo=repo_root,
+                workspace_path=run_dir / "workspace",
+                branch=f"agentic/{workflow.name}/{run_id}",
+            )
+
+        ws_path = workspace.path if workspace else None
+        agent_mgr.register_all(
+            workflow=workflow,
+            run_id=run_id,
+            scope=scope,
+            bus_socket=bus_socket,
+            events_log=events_log,
+            workspace=ws_path,
+        )
+
+        stage_runner = TaskStageRunner(
+            run_dir=run_dir,
+            bus=bus,
+            invoke=agent_mgr.invoke_once,
+            defaults=workflow.defaults,
+            workspace=ws_path,
+        )
+
+        for stage in workflow.stages:
+            if stage.id in completed_stages:
+                prior = completed_stages[stage.id]
+                LOG.info("stage %s: already complete — skipping (resume)", stage.id)
+                result.stages.append(
+                    StageOutcome(
+                        id=stage.id,
+                        ok=True,
+                        reason=prior.get("reason", "ok"),
+                        started_at=float(prior.get("started_at", 0.0) or 0.0),
+                        ended_at=float(prior.get("ended_at", 0.0) or 0.0),
+                    )
+                )
+                continue
+
+            started_at = time.time()
+            outcome = stage_runner.run(workflow=workflow, stage=stage, inputs=inputs)
+            ended_at = time.time()
+            commit_sha = None
+            if outcome.ok and workspace is not None:
+                producer = stage.producer
+                commit_sha = workspace.commit_stage(
+                    stage_id=stage.id,
+                    agent=producer.agent if producer else "runner",
+                    message=f"{workflow.name}/{run_id}: stage {stage.id}"
+                    + (f" by {producer.agent}" if producer else ""),
+                )
+            result.stages.append(
+                StageOutcome(id=stage.id, ok=outcome.ok, reason=outcome.reason, started_at=started_at, ended_at=ended_at)
+            )
+            (run_dir / "stages" / stage.id / "status.json").write_text(
+                json.dumps(
+                    {
+                        "id": stage.id,
+                        "ok": outcome.ok,
+                        "reason": outcome.reason,
+                        "started_at": started_at,
+                        "ended_at": ended_at,
+                        "commit": commit_sha,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            if not outcome.ok:
+                raise RuntimeError(f"stage {stage.id} failed: {outcome.reason}")
+
+        for art in workflow.artifacts:
+            p = (run_dir / art.path).resolve()
+            present = p.exists()
+            result.artifacts.append({"name": art.name, "path": str(p), "present": present})
+            if art.required and not present:
+                raise RuntimeError(f"required artifact missing: {art.name} at {art.path}")
+
+        bus.emit("WORKFLOW_COMPLETE", source="runner", body=f"Workflow {workflow.name} complete.", metadata={"run_id": run_id})
+        result.ok = True
+        result.reason = "ok"
+
     def _worker_main() -> None:
         try:
             _orchestrate()
@@ -291,8 +416,8 @@ def execute(
         finally:
             control.workflow_done.set()
 
+    session: Any = None
     try:
-        session: Any = None
         if dry_run:
             LOG.info("[dry-run] resolved workflow=%s scope=%s run_dir=%s", workflow.name, scope, run_dir)
             agent_mgr.start_all(
@@ -314,7 +439,15 @@ def execute(
 
         bus.start_server(log_path=run_dir / "bus" / "server.log", storage_dir=bus_storage)
 
-        if not interactive_enabled:
+        if _is_task_based(workflow):
+            if interactive_enabled:
+                LOG.warning(
+                    "interactive mode is not yet supported for task-based workflows; "
+                    "running the Ralph loop non-interactively (no TUI). "
+                    "Interactive human-as-reviewer is planned (see docs/requirements/ralph-loop-requirements.md RL-015)."
+                )
+            _orchestrate_tasks()
+        elif not interactive_enabled:
             _orchestrate()
         else:
             from .interactive import InteractiveSession

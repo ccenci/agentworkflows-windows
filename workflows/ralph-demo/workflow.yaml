@@ -1,0 +1,103 @@
+apiVersion: agentic.ciena.com/v1
+kind: Workflow
+metadata:
+  name: ralph-demo
+  description: >
+    Minimal end-to-end demo of the Ralph-loop runner. A designer drafts a short
+    design (committed to the worktree), then a coder implements a small,
+    self-contained Python utility with a unit test (verified by pytest), each
+    stage gated by a reviewer. Two approved stages -> two commits on a run branch.
+  version: "0.1.0"
+
+inputs:
+  - name: change_request
+    description: "The small feature to add."
+    required: false
+    default: >
+      Add a self-contained pure-Python utility `slugify(text)` in a new file
+      `slugify.py` at the repository root. It lowercases the text, trims
+      whitespace, replaces any run of non-alphanumeric characters with a single
+      hyphen, and strips leading/trailing hyphens. Example: slugify("  Hello,
+      World! ") == "hello-world".
+
+agents:
+  - name: designer
+    role: "Designer: turns the change request into a short, concrete design."
+    permission: code_suggestion_allowed
+    model:
+      name: auto
+
+  - name: coder
+    role: "Engineer: implements the feature and a passing unit test."
+    permission: code_suggestion_allowed
+    model:
+      name: auto
+
+  - name: reviewer
+    role: "Reviewer: approves the design and the implementation, or requests changes."
+    permission: review_only
+    model:
+      name: auto
+
+stages:
+  # ── Stage 1: design (committed to the worktree) ──────────────────────────────
+  - id: design
+    description: "Designer writes a brief design note; reviewer approves it."
+    tasks:
+      - agent: designer
+        type: producer
+        artifact: docs/slugify-design.md
+        instructions: prompts/design-designer.md
+        approvals: [reviewer]
+        allowed_paths: [docs/]
+        dod:
+          - kind: file
+            path: docs/slugify-design.md
+            min_bytes: 80
+            root: workspace
+      - agent: reviewer
+        type: reviewer
+        reviews: designer
+        instructions: prompts/design-reviewer.md
+    timeout_seconds: 1800
+
+  # ── Stage 2: implement (code + test, verified by pytest) ─────────────────────
+  - id: implement
+    description: "Coder implements slugify.py + a unit test; reviewer approves."
+    tasks:
+      - agent: coder
+        type: producer
+        artifact: slugify.py
+        instructions: prompts/implement-coder.md
+        approvals: [reviewer]
+        allowed_paths: [slugify.py, tests/]
+        dod:
+          - kind: file
+            path: slugify.py
+            min_bytes: 40
+            root: workspace
+          - kind: diff
+            non_empty: true
+            paths: [slugify.py, tests/]
+          - kind: command
+            cmd: ["python", "-m", "pytest", "tests/test_slugify.py", "-q"]
+      - agent: reviewer
+        type: reviewer
+        reviews: coder
+        instructions: prompts/implement-reviewer.md
+    timeout_seconds: 1800
+
+artifacts:
+  - name: design
+    path: workspace/docs/slugify-design.md
+    description: "The design note (in the worktree)."
+    required: false
+  - name: implementation
+    path: workspace/slugify.py
+    description: "The implemented utility (in the worktree)."
+    required: false
+
+defaults:
+  reprompt_cap: 2
+  review_round_cap: 2
+  command_timeout_seconds: 300

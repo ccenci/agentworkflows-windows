@@ -104,95 +104,128 @@ agents:
     bootstrap_prompt_file: prompts/documenter-bootstrap.md
 
 stages:
-  # ── Stage 1 ──────────────────────────────────────────────────────────────────
-  # product-owner drafts/updates requirements.
-  # architect and tester review independently and may raise CLARIFICATION_REQUESTs.
-  # product-owner addresses all questions, then emits STAGE_COMPLETE.
-  # architect and tester emit REVIEW_DONE (not STAGE_COMPLETE) when satisfied.
+  # ── Stage 1: requirements ────────────────────────────────────────────────────
+  # product-owner (producer) drafts requirements; architect and tester (reviewers)
+  # approve or comment on the draft. Stage closes when the producer is approved.
   - id: requirements
     description: >
       Product owner updates requirements to reflect the change request.
-      Architect and tester review for implementability and testability,
-      raising clarifications until satisfied.
-    agents: [product-owner, architect, tester]
-    instructions:
-      product-owner: prompts/requirements-product-owner.md
-      architect: prompts/requirements-architect.md
-      tester: prompts/requirements-tester.md
+      Architect and tester review for implementability and testability.
+    tasks:
+      - agent: product-owner
+        type: producer
+        artifact: stages/requirements/outputs/requirements.md
+        instructions: prompts/requirements-product-owner.md
+        approvals: [architect, tester]
+        dod:
+          - kind: file
+            path: stages/requirements/outputs/requirements.md
+            min_bytes: 100
+      - agent: architect
+        type: reviewer
+        reviews: product-owner
+        instructions: prompts/requirements-architect.md
+      - agent: tester
+        type: reviewer
+        reviews: product-owner
+        instructions: prompts/requirements-tester.md
     timeout_seconds: 7200
-    completion:
-      events:
-        - type: STAGE_COMPLETE
-          source: product-owner
-      files:
-        - path: stages/requirements/outputs/requirements.md
-          min_bytes: 100
 
-  # ── Stage 2 ──────────────────────────────────────────────────────────────────
-  # architect and tester work in parallel; each reads the approved requirements
-  # from stage 1 and produces their respective documents independently.
-  - id: design-and-testplan
+  # ── Stage 2: design ──────────────────────────────────────────────────────────
+  # architect (producer) writes the design from the approved requirements;
+  # tester (reviewer) checks implementability/testability of the design.
+  - id: design
     description: >
-      Architect produces or updates the design document.
-      Tester produces or updates the acceptance test plan.
-      Both work in parallel and each closes independently.
-    agents: [architect, tester]
-    instructions:
-      architect: prompts/design-architect.md
-      tester: prompts/testplan-tester.md
+      Architect produces or updates the design document from the approved
+      requirements. Tester reviews it.
+    tasks:
+      - agent: architect
+        type: producer
+        artifact: stages/design/outputs/design.md
+        instructions: prompts/design-architect.md
+        approvals: [tester]
+        dod:
+          - kind: file
+            path: stages/design/outputs/design.md
+            min_bytes: 100
+      - agent: tester
+        type: reviewer
+        reviews: architect
+        instructions: prompts/requirements-tester.md
     timeout_seconds: 7200
-    completion:
-      events:
-        - type: STAGE_COMPLETE
-          source: [architect, tester]
-      files:
-        - path: stages/design-and-testplan/outputs/design.md
-          min_bytes: 100
-        - path: stages/design-and-testplan/outputs/testplan.md
-          min_bytes: 100
 
-  # ── Stage 3 ──────────────────────────────────────────────────────────────────
-  # implementer makes code and test changes based on the design.
-  # code-reviewer reviews the code/tests (comments only) and emits REVIEW_DONE.
-  # tester reviews implementation against the test plan and emits REVIEW_DONE.
-  # implementer addresses gaps, then emits STAGE_COMPLETE.
+  # ── Stage 3: testplan ────────────────────────────────────────────────────────
+  # tester (producer) writes the acceptance test plan from the approved design;
+  # architect (reviewer) confirms it covers the design.
+  - id: testplan
+    description: >
+      Tester produces or updates the acceptance test plan from the approved
+      design. Architect reviews it.
+    tasks:
+      - agent: tester
+        type: producer
+        artifact: stages/testplan/outputs/testplan.md
+        instructions: prompts/testplan-tester.md
+        approvals: [architect]
+        dod:
+          - kind: file
+            path: stages/testplan/outputs/testplan.md
+            min_bytes: 100
+      - agent: architect
+        type: reviewer
+        reviews: tester
+        instructions: prompts/requirements-architect.md
+    timeout_seconds: 7200
+
+  # ── Stage 4: implementation ──────────────────────────────────────────────────
+  # implementer (producer) applies code and test changes; code-reviewer and tester
+  # (reviewers) approve. DoD: tests pass + a non-empty diff confined to runner/tests.
   - id: implementation
     description: >
       Implementer applies code and test changes per the approved design.
-      Code-reviewer checks the code and tests for quality; tester reviews the
-      implementation against the test plan. Both raise gaps; implementer
-      addresses them and closes the stage.
-    agents: [implementer, code-reviewer, tester]
-    instructions:
-      implementer: prompts/implementation-implementer.md
-      code-reviewer: prompts/implementation-code-reviewer.md
-      tester: prompts/implementation-tester.md
+      Code-reviewer and tester review; implementer closes once approved.
+    tasks:
+      - agent: implementer
+        type: producer
+        artifact: stages/implementation/outputs/implementation-summary.md
+        instructions: prompts/implementation-implementer.md
+        approvals: [code-reviewer, tester]
+        allowed_paths: [runner/, tests/]
+        dod:
+          - kind: file
+            path: stages/implementation/outputs/implementation-summary.md
+            min_bytes: 50
+          - kind: diff
+            non_empty: true
+            paths: [runner/, tests/]
+          - kind: command
+            cmd: ["python", "-m", "pytest", "-q"]
+      - agent: code-reviewer
+        type: reviewer
+        reviews: implementer
+        instructions: prompts/implementation-code-reviewer.md
+      - agent: tester
+        type: reviewer
+        reviews: implementer
+        instructions: prompts/implementation-tester.md
     timeout_seconds: 7200
-    completion:
-      events:
-        - type: STAGE_COMPLETE
-          source: implementer
-      files:
-        - path: stages/implementation/outputs/implementation-summary.md
-          min_bytes: 50
 
-  # ── Stage 4 ──────────────────────────────────────────────────────────────────
-  # documenter updates docs/manual/ based on what changed.
+  # ── Stage 5: documentation ───────────────────────────────────────────────────
+  # documenter (producer) updates docs/manual/. No reviewers.
   - id: documentation
     description: >
       Documenter reviews the implemented changes and updates docs/manual/
       to reflect new or changed behaviour.
-    agents: [documenter]
-    instructions:
-      documenter: prompts/documentation-documenter.md
+    tasks:
+      - agent: documenter
+        type: producer
+        artifact: stages/documentation/outputs/documentation-summary.md
+        instructions: prompts/documentation-documenter.md
+        dod:
+          - kind: file
+            path: stages/documentation/outputs/documentation-summary.md
+            min_bytes: 50
     timeout_seconds: 600
-    completion:
-      events:
-        - type: STAGE_COMPLETE
-          source: documenter
-      files:
-        - path: stages/documentation/outputs/documentation-summary.md
-          min_bytes: 50
 
 artifacts:
   - name: requirements
@@ -200,11 +233,11 @@ artifacts:
     description: "Updated requirements document for this change."
     required: true
   - name: design
-    path: stages/design-and-testplan/outputs/design.md
+    path: stages/design/outputs/design.md
     description: "Updated architecture / design document."
     required: true
   - name: testplan
-    path: stages/design-and-testplan/outputs/testplan.md
+    path: stages/testplan/outputs/testplan.md
     description: "Updated acceptance test plan."
     required: true
   - name: implementation-summary
@@ -220,3 +253,6 @@ defaults:
   stage_timeout_seconds: 900
   agent_ready_timeout_seconds: 120
   shutdown_grace_seconds: 15
+  reprompt_cap: 3
+  review_round_cap: 3
+  command_timeout_seconds: 1200
