@@ -145,3 +145,60 @@ def test_reviewer_never_approves_fails_stage(tmp_path, bus):
     result = runner.run(workflow=workflow, stage=stage, inputs={})
     assert not result.ok
     assert bus.log(types=["STAGE_FAILED"])
+
+
+def test_resume_pending_review_skips_producer(tmp_path, bus):
+    workflow = _load(tmp_path)
+    stage = workflow.stages[0]
+    run_dir = tmp_path / "run"
+    artifact = run_dir / "stages" / "requirements" / "outputs" / "requirements.md"
+    artifact.parent.mkdir(parents=True, exist_ok=True)
+    artifact.write_text("Requirements draft content here.", encoding="utf-8")
+
+    # Simulate an in-flight prior review round from an earlier failed attempt.
+    draft_arch = bus.emit(
+        "DRAFT_READY",
+        source="runner",
+        dest="arch",
+        body="po has a draft ready",
+        metadata={
+            "stage_id": "requirements",
+            "producer": "po",
+            "artifact": "stages/requirements/outputs/requirements.md",
+        },
+    )
+    draft_qa = bus.emit(
+        "DRAFT_READY",
+        source="runner",
+        dest="qa",
+        body="po has a draft ready",
+        metadata={
+            "stage_id": "requirements",
+            "producer": "po",
+            "artifact": "stages/requirements/outputs/requirements.md",
+        },
+    )
+    bus.emit("APPROVE", source="arch", in_reply_to=draft_arch.seq, body="already approved")
+
+    state = {"po_calls": 0, "qa_calls": 0}
+
+    def invoke(agent, prompt):
+        if agent == "po":
+            state["po_calls"] += 1
+            return 0
+        if agent == "qa":
+            state["qa_calls"] += 1
+            bus.emit("APPROVE", source="qa", in_reply_to=draft_qa.seq, body="ok")
+        return 0
+
+    runner = TaskStageRunner(
+        run_dir=run_dir,
+        bus=bus,
+        invoke=invoke,
+        defaults=workflow.defaults,
+        resume=True,
+    )
+    result = runner.run(workflow=workflow, stage=stage, inputs={})
+    assert result.ok, result.reason
+    assert state["po_calls"] == 0
+    assert state["qa_calls"] == 1

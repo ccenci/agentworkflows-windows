@@ -282,13 +282,17 @@ class BusClient:
     ) -> Event | None:
         """Return the latest event from `source` of one of `types` replying to
         `in_reply_to`, or None. Used for structural exit checks (RL-006)."""
+        allowed = set(types)
         matches = self.log(
             after=after,
-            types=list(types),
+            types=list(allowed),
             source=source,
             in_reply_to=in_reply_to,
         )
-        return matches[-1] if matches else None
+        for ev in reversed(matches):
+            if ev.type in allowed and ev.source == source and ev.in_reply_to == in_reply_to:
+                return ev
+        return None
 
     def tail(
         self,

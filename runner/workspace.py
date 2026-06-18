@@ -47,19 +47,35 @@ class GitWorkspace:
     def create(cls, *, source_repo: Path, workspace_path: Path, branch: str) -> "GitWorkspace":
         source_repo = source_repo.resolve()
         workspace_path = workspace_path.resolve()
+        if (workspace_path / ".git").exists():
+            cp = _git(workspace_path, "rev-parse", "--abbrev-ref", "HEAD", check=False)
+            current_branch = cp.stdout.strip() if cp.returncode == 0 else ""
+            if current_branch != branch:
+                raise WorkspaceError(
+                    f"existing workspace at {workspace_path} is on branch {current_branch!r}, expected {branch!r}"
+                )
+            LOG.info("reusing existing git worktree at %s on branch %s", workspace_path, branch)
+            return cls(source_repo=source_repo, path=workspace_path, branch=branch)
+
         # Base the worktree on the current HEAD of the source repo.
         head = _git(source_repo, "rev-parse", "HEAD").stdout.strip()
-        _git(
-            source_repo,
-            "worktree",
-            "add",
-            "-b",
-            branch,
-            str(workspace_path),
-            head,
-            check=True,
-        )
-        LOG.info("created git worktree at %s on branch %s (base %s)", workspace_path, branch, head[:12])
+        branch_ref = f"refs/heads/{branch}"
+        branch_exists = _git(source_repo, "show-ref", "--verify", "--quiet", branch_ref, check=False).returncode == 0
+        if branch_exists:
+            _git(source_repo, "worktree", "add", str(workspace_path), branch, check=True)
+            LOG.info("created git worktree at %s on existing branch %s", workspace_path, branch)
+        else:
+            _git(
+                source_repo,
+                "worktree",
+                "add",
+                "-b",
+                branch,
+                str(workspace_path),
+                head,
+                check=True,
+            )
+            LOG.info("created git worktree at %s on branch %s (base %s)", workspace_path, branch, head[:12])
         return cls(source_repo=source_repo, path=workspace_path, branch=branch)
 
     def head(self) -> str:

@@ -55,6 +55,17 @@ def test_stale_reply_does_not_match_new_draft(bus):
     assert bus.find_reply(source="arch", types=["APPROVE", "COMMENT"], in_reply_to=draft1.seq) is not None
 
 
+def test_find_reply_ignores_unexpected_interrupt_types(bus):
+    draft = bus.emit("DRAFT_READY", source="runner", dest="arch")
+    good = bus.emit("APPROVE", source="arch", in_reply_to=draft.seq, body="lgtm")
+    bus.emit("WORKFLOW_ABORT", source="arch", in_reply_to=draft.seq, interrupt=True, body="ignore me")
+
+    found = bus.find_reply(source="arch", types=["APPROVE", "COMMENT"], in_reply_to=draft.seq)
+    assert found is not None
+    assert found.seq == good.seq
+    assert found.type == "APPROVE"
+
+
 def test_idempotency_key_suppresses_duplicate(bus):
     first = bus.emit("STAGE_INSTRUCTION", source="runner", dest="arch", body="do it", idempotency_key="k1")
     second = bus.emit("STAGE_INSTRUCTION", source="runner", dest="arch", body="do it again", idempotency_key="k1")

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 from typer.testing import CliRunner
 
 from runner.cli import app
-from runner.run import _load_completed_stages, execute
+from runner.run import _load_completed_stages, _load_resume_run_id, execute
 
 
 # ---------------------------------------------------------------------------
@@ -50,6 +50,32 @@ def test_load_completed_stages_preserves_declaration_order(tmp_path):
     _write_status(tmp_path, "b", ok=True)
     completed = _load_completed_stages(tmp_path, ["b", "a"])
     assert list(completed) == ["b", "a"]
+
+
+def test_load_resume_run_id_from_summary(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "summary.json").write_text(
+        json.dumps({"workflow": "code-update", "run_id": "abc123"}),
+        encoding="utf-8",
+    )
+    assert _load_resume_run_id(run_dir, "code-update") == "abc123"
+
+
+def test_load_resume_run_id_from_scope_file(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "scope.txt").write_text("code-update.scope42\n", encoding="utf-8")
+    assert _load_resume_run_id(run_dir, "code-update") == "scope42"
+
+
+def test_load_resume_run_id_from_storage(tmp_path):
+    run_dir = tmp_path / "run"
+    storage = run_dir / "bus" / "storage"
+    storage.mkdir(parents=True)
+    (storage / "code-update.old1.jsonl").write_text("{}\n", encoding="utf-8")
+    (storage / "code-update.new2.jsonl").write_text("{}\n", encoding="utf-8")
+    assert _load_resume_run_id(run_dir, "code-update") == "new2"
 
 
 # ---------------------------------------------------------------------------
