@@ -484,7 +484,29 @@ def execute(
         session.start()
         worker = threading.Thread(target=_worker_main, args=(orchestrate,), daemon=False, name="orchestration")
         worker.start()
-        session.run()           # main-thread TUI; returns on workflow_done or quit
+        # Redirect console logging to file during interactive TUI to keep display clean
+        console_handlers = [h for h in logging.root.handlers if isinstance(h, logging.StreamHandler)]
+        removed_handlers = []
+        file_handler = None
+        try:
+            # Remove console handlers and add file handler
+            for h in console_handlers:
+                logging.root.removeHandler(h)
+                removed_handlers.append(h)
+            log_path = run_dir / "runner.log"
+            file_handler = logging.FileHandler(log_path)
+            file_handler.setFormatter(logging.Formatter(
+                "%(asctime)s [%(name)s] %(levelname)s %(message)s"
+            ))
+            logging.root.addHandler(file_handler)
+            session.run()       # main-thread TUI; returns on workflow_done or quit
+        finally:
+            # Restore console handlers and remove file handler
+            if file_handler is not None:
+                logging.root.removeHandler(file_handler)
+                file_handler.close()
+            for h in removed_handlers:
+                logging.root.addHandler(h)
         session.stop()          # join poller before server teardown
         worker.join()           # wait for orchestration to finish (≤1 s abort latency)
         if "error" in control.outcome:
