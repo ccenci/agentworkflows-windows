@@ -1,0 +1,37 @@
+name: 009-standardize-review-diff
+description: >
+  Standardize the review diff handoff via staged changes and/or patch artifact.
+
+  A blocker was that reviewers could not see untracked/unstaged files when
+  running their chosen diff commands. The implementer and reviewers need
+  explicit agreement on how changes are presented: either all staged with
+  explicit git add -A before DRAFT_READY, or via an implementation.patch
+  artifact.
+
+change_request: |
+  Choose one approach and implement consistently:
+  
+  Approach A (staged diff - simpler):
+  - Require implementer prompt to: run "git add -A" before emitting DRAFT_READY
+  - Require code-reviewer prompt to: run "git diff --staged HEAD -- runner/ tests/"
+  - Update implementer definition of done to verify staged status
+  
+  Approach B (patch artifact - more explicit):
+  - Add implementation.patch as a required artifact in workflow.yaml DoD
+  - Require implementer to: git diff HEAD > {run_dir}/stages/implementation/outputs/implementation.patch
+  - Require reviewers to inspect the patch file or use: git apply --check < patch
+  
+  Recommended: Approach A (staged diff) is simpler and integrates cleanly with
+  existing workflow. But Approach B is more auditable.
+  
+  Files to update:
+  - workflows/code-update/workflow.yaml (add patch artifact if Approach B)
+  - workflows/code-update/prompts/implementation-implementer.md (add git add -A)
+  - workflows/code-update/prompts/implementation-code-reviewer.md (use staged diff)
+  - workflows/code-update/prompts/implementation-tester.md (use staged diff)
+
+scope_hint: >
+  workflows/code-update/workflow.yaml,
+  workflows/code-update/prompts
+
+interactive: false

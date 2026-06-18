@@ -1,0 +1,32 @@
+name: 008-explicit-run-worktree
+description: >
+  Make the run worktree the explicit source of truth for implementation/review.
+
+  Code reviewers repeatedly inspected the host repo instead of the isolated
+  run worktree. The prompts must explicitly state the worktree location and
+  provide concrete, copy-paste-ready git commands that force operations
+  through the worktree.
+
+change_request: |
+  Update all implementation and review prompts to:
+  
+  1. State clearly: "The repository root for this run is {run_dir}/workspace"
+  2. Provide concrete git commands using -C flag, e.g.:
+     - git -C {run_dir}/workspace status --short
+     - git -C {run_dir}/workspace diff HEAD -- runner/ tests/
+     - git -C {run_dir}/workspace log --oneline -n 3
+  3. Never refer to /home/anjohnso/Development/agent-workflow/... or any
+     absolute path outside the run directory.
+  
+  Files to update:
+  - workflows/code-update/prompts/implementation-implementer.md
+  - workflows/code-update/prompts/implementation-code-reviewer.md
+  - workflows/code-update/prompts/implementation-tester.md
+  
+  The bootstrap prompt should template {run_dir} so agents know the exact path.
+
+scope_hint: >
+  workflows/code-update/prompts,
+  runner/prompts/agent-bootstrap.md
+
+interactive: false

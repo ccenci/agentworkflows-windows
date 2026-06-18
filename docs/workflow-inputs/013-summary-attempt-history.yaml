@@ -1,0 +1,66 @@
+name: 013-summary-with-attempt-history
+description: >
+  Add attempt history and abort/resume tracking to run summary.
+
+  The final summary.md reported run status as cleanly "ok", but the bus log
+  showed multiple aborts and resumes. For postmortems and debugging, runs need
+  to capture the full attempt history with reasons for each abort/retry.
+
+change_request: |
+  Update runner/run.py and the summary generation logic to track and report:
+  
+  1. **Abort events**: When a stage or workflow is aborted, log:
+     - Timestamp
+     - Stage ID (if applicable)
+     - Reason (from event body or error message)
+     - Event sequence number
+  
+  2. **Resume markers**: When a run resumes from a previous run_dir, log:
+     - Which stages were skipped (already complete)
+     - Which stages are being retried
+     - Run ID of the previous run
+  
+  3. **Final summary format**: Enhance summary.md to include:
+     ```
+     ## Attempt History
+     - Attempt 1: Stages [requirements, design] OK; implementation ABORTED (code-reviewer auth failure)
+     - Attempt 2: Stages [requirements, design] skipped (resume); implementation OK
+     ```
+  
+  4. **Structured summary.json**: Add an "attempts" array:
+     ```json
+     {
+       "run_id": "...",
+       "workflow": "code-update",
+       "ok": true,
+       "reason": "ok",
+       "attempts": [
+         {
+           "run_id": "uuid1",
+           "timestamp": "2026-06-18T...",
+           "stages": [
+             {"id": "requirements", "ok": true},
+             {"id": "implementation", "ok": false, "reason": "provider auth failure"}
+           ]
+         },
+         {
+           "run_id": "uuid2",
+           "timestamp": "2026-06-18T...",
+           "resumed_from": "uuid1",
+           "stages": [...]
+         }
+       ]
+     }
+     ```
+  
+  Files to update:
+  - runner/run.py (track attempts and aborts)
+  - runner/interactive.py (listen for WORKFLOW_ABORT events)
+  - runner/cli.py (format summary with attempt history)
+
+scope_hint: >
+  runner/run.py,
+  runner/interactive.py,
+  runner/cli.py
+
+interactive: false

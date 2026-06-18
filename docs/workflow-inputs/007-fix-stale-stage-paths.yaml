@@ -1,0 +1,31 @@
+name: 007-fix-stale-stage-paths
+description: >
+  Fix stale design-and-testplan references in workflow prompts.
+
+  The workflow now has separate design and testplan stages, but several prompts
+  still point agents at the old combined path (stages/design-and-testplan/...).
+  This caused missing-path recoveries and incorrect stage_id emissions during
+  the testplan stage.
+
+change_request: |
+  Update all workflow prompts and bootstrap files to reference the correct
+  split stage paths:
+  - stages/design/outputs/design.md (for design stage outputs)
+  - stages/testplan/outputs/testplan.md (for testplan stage outputs)
+  
+  Files to fix:
+  - workflows/code-update/prompts/implementation-implementer.md
+  - workflows/code-update/prompts/testplan-tester.md
+  - workflows/code-update/prompts/documentation-documenter.md
+  - runner/prompts/agent-bootstrap.md (if it references old paths)
+  
+  Also consider adding a prompt lint/check in the runner that flags any
+  stage_id or file path references that don't match declared workflow.yaml
+  stages and artifacts.
+
+scope_hint: >
+  workflows/code-update/prompts,
+  runner/prompts,
+  runner/run.py (for lint feature)
+
+interactive: false

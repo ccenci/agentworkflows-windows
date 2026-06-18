@@ -1,0 +1,41 @@
+name: 011-provider-preflight-and-fallback
+description: >
+  Add model/provider preflight or fallback for the code reviewer.
+
+  The first implementation attempt failed because the code reviewer's model
+  provider had auth failures and never emitted a verdict. This burned the
+  entire review round independent of code quality.
+
+change_request: |
+  Implement one or more of:
+  
+  1. **Preflight check** (runner-level):
+     Add a preflight validation in runner/run.py that tests each agent's
+     model provider credentials before starting the workflow. Report
+     provider/auth failures upfront so the workflow fails fast.
+  
+  2. **Fallback model** (workflow-level):
+     For the code-reviewer agent, add a fallback model in workflow.yaml
+     that is used if the primary model/provider fails. This ensures review
+     always completes.
+  
+  3. **Graceful auth failure handling** (runner-level):
+     Change invoker.py so auth/provider failures don't count as review
+     round exhaustion. Instead, mark the failure for logging and retry
+     (up to N times) before giving up.
+  
+  Recommended: Start with #1 (preflight) for fast feedback, then #3 for
+  robustness. #2 (fallback model) is good-to-have but requires careful
+  prompt engineering.
+  
+  Files to update:
+  - runner/run.py (add preflight function)
+  - workflows/code-update/workflow.yaml (if adding fallback model config)
+  - runner/invoker.py (if adding auth failure recovery)
+
+scope_hint: >
+  runner/run.py,
+  runner/invoker.py,
+  workflows/code-update/workflow.yaml
+
+interactive: false

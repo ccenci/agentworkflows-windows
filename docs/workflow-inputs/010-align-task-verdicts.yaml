@@ -1,0 +1,33 @@
+name: 010-align-task-verdicts
+description: >
+  Align workflow prompts with the task runner protocol for reviewer verdicts.
+
+  Some prompts still instruct reviewers to emit CLARIFICATION_REQUEST or
+  REVIEW_DONE, but the task runner expects APPROVE or COMMENT in reply to
+  the runner-forwarded draft. This mismatch increases model drift.
+
+change_request: |
+  Update all task-stage reviewer prompts to use the correct verdict types:
+  
+  For task-based stages (producer/reviewer model):
+  - Emit APPROVE when satisfied (unblocks producer)
+  - Emit COMMENT for concerns but continuing (producer redrafts)
+  - Never emit CLARIFICATION_REQUEST or REVIEW_DONE in task stages
+  
+  Reserve CLARIFICATION_REQUEST and REVIEW_DONE for non-task workflows only.
+  
+  Files to update:
+  - workflows/code-update/prompts/implementation-code-reviewer.md
+    → Use APPROVE / COMMENT, not REVIEW_DONE
+  - workflows/code-update/prompts/implementation-tester.md
+    → Use APPROVE / COMMENT, not REVIEW_DONE
+  - Any other task-stage reviewer prompts
+  
+  Verify against runner/invoker.py:_invoke_reviewer() to confirm expected
+  event types for the task-stage model.
+
+scope_hint: >
+  workflows/code-update/prompts,
+  runner/invoker.py
+
+interactive: false

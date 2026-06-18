@@ -1,0 +1,49 @@
+name: 012-clarify-human-review
+description: >
+  Clarify the human review story in the code-update workflow.
+
+  The workflow input and prompts describe interactive human review gates,
+  but the YAML approvals are only [code-reviewer, tester]. In the recent run,
+  the human had to intervene manually as an arbiter, but the runner never
+  formally required that approval.
+
+change_request: |
+  Choose one direction and implement consistently:
+  
+  Option A: Formal human Gate (schema + runner feature)
+  - Extend workflow.yaml to support "approvals: [human]" for code review
+  - Add a new runner feature to block stages on human approval when
+    interactive=true and stage has human in approvals list.
+  - Update code-update workflow to include human as an approver in
+    the implementation stage (or create a final review gate).
+  - Update prompts to clearly describe when human approval is required.
+  - This aligns non-interactive and interactive runs.
+  
+  Option B: Remove human-gate language from non-interactive mode
+  - Keep workflow.yaml approvals as [code-reviewer, tester] (agent-only)
+  - Update implementation-implementer.md and review prompts to remove
+    references to "human sign-off" or "human review gate"
+  - Make interactive mode a human-in-the-loop observer/communicator,
+    not a formal approval gate.
+  - Add a prompt note: "This run is non-interactive; the human will
+    not be formally asked to approve changes."
+  
+  Recommended: Option A (Formal human Gate) is clearer and more correct
+  for workflows that want human oversight. But it requires runner schema
+  changes. Option B is quicker but weakens the governance story.
+  
+  Files to update:
+  - runner/workflow.py (add human support if Option A)
+  - runner/schemas/workflow-v1.json (if Option A)
+  - runner/run.py (if Option A, add human approval gate logic)
+  - workflows/code-update/workflow.yaml (if Option A, add human approvals)
+  - workflows/code-update/prompts/* (either way, clarify human role)
+
+scope_hint: >
+  runner/workflow.py,
+  runner/run.py,
+  runner/schemas/workflow-v1.json,
+  workflows/code-update/workflow.yaml,
+  workflows/code-update/prompts
+
+interactive: false
