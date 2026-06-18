@@ -136,21 +136,19 @@ def _check_json_schema(params: dict[str, Any], workspace: Path, run_dir: Path, _
 
 
 def _changed_paths(workspace: Path) -> list[str]:
+    # Stage everything first so new untracked files are visible to `git diff --staged`.
+    subprocess.run(["git", "-C", str(workspace), "add", "-A"], check=False, capture_output=True)  # noqa: S603
     cp = subprocess.run(  # noqa: S603
-        ["git", "-C", str(workspace), "status", "--porcelain", "-uall"],
+        ["git", "-C", str(workspace), "diff", "--staged", "--name-only", "HEAD"],
         check=False,
         capture_output=True,
         text=True,
     )
     paths: list[str] = []
     for line in cp.stdout.splitlines():
-        if not line.strip():
-            continue
-        # porcelain: XY <path> (rename uses "orig -> new")
-        path = line[3:].strip()
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
-        paths.append(path)
+        path = line.strip()
+        if path:
+            paths.append(path)
     return paths
 
 

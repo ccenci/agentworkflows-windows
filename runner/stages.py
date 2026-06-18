@@ -298,6 +298,7 @@ class TaskStageRunner:
         defaults: WorkflowDefaults,
         workspace: Path | None = None,
         runner_source: str = "runner",
+        resume: bool = False,
     ) -> None:
         self.run_dir = run_dir
         self.bus = bus
@@ -305,6 +306,7 @@ class TaskStageRunner:
         self.defaults = defaults
         self.workspace = workspace
         self.runner_source = runner_source
+        self.resume = resume
 
     def run(self, *, workflow: Workflow, stage: StageSpec, inputs: dict[str, Any]) -> StageRunResult:
         LOG.info("stage %s: starting (task model)", stage.id)
@@ -369,8 +371,26 @@ class TaskStageRunner:
         comments_feedback = ""
         reprompt_cap = max(self.defaults.reprompt_cap, 1)
         review_round_cap = max(self.defaults.review_round_cap, 1)
+        start_round = 0
 
-        for review_round in range(review_round_cap):
+        if self.resume and approvers:
+            resumed = self._resume_reviewer_cycle(
+                workflow=workflow,
+                stage=stage,
+                inputs=inputs,
+                producer=producer,
+                approvers=approvers,
+                reviewers_by_agent=reviewers_by_agent,
+                reprompt_cap=reprompt_cap,
+            )
+            if resumed is not None:
+                approved, comments_feedback = resumed
+                if approved:
+                    LOG.info("stage %s: resumed pending review and reached approval", stage.id)
+                    return
+                start_round = 1
+
+        for review_round in range(start_round, review_round_cap):
             producer_prompt = base_producer_prompt
             if comments_feedback:
                 producer_prompt = (
@@ -448,6 +468,69 @@ class TaskStageRunner:
         self.bus.emit("STAGE_FAILED", source=self.runner_source, body=reason, metadata={"stage_id": stage.id})
         raise StageFailed(stage.id, reason)
 
+    def _resume_reviewer_cycle(
+        self,
+        *,
+        workflow: Workflow,
+        stage: StageSpec,
+        inputs: dict[str, Any],
+        producer: TaskSpec,
+        approvers: list[str],
+        reviewers_by_agent: dict[str, TaskSpec],
+        reprompt_cap: int,
+    ) -> tuple[bool, str] | None:
+        """Continue a pending review round when prior DRAFT_READY events exist.
+
+        Returns:
+          - (True, "") when all approvers approved the latest draft.
+          - (False, comments_feedback) when comments require a producer redraft.
+          - None when no recoverable pending review is found.
+        """
+        draft_seqs: dict[str, int] = {}
+        for ap in approvers:
+            drafts = self.bus.log(types=["DRAFT_READY"], source=self.runner_source, dest=ap)
+            matched = [
+                e for e in drafts
+                if e.metadata.get("stage_id") == stage.id
+                and e.metadata.get("producer") == producer.agent
+                and e.metadata.get("artifact") == producer.artifact
+            ]
+            if not matched:
+                return None
+            draft_seqs[ap] = matched[-1].seq
+
+        verdicts: dict[str, Event] = {}
+        for ap in approvers:
+            verdict = self.bus.find_reply(
+                source=ap,
+                types=VERDICT_TYPES,
+                in_reply_to=draft_seqs[ap],
+            )
+            if verdict is None:
+                reviewer_task = reviewers_by_agent.get(ap)
+                base_prompt = self._reviewer_prompt(workflow, stage, inputs, producer, reviewer_task, draft_seqs[ap])
+                verdict = drive_emit(
+                    bus=self.bus,
+                    invoke=self.invoke,
+                    agent=ap,
+                    base_prompt=base_prompt,
+                    reply_to=draft_seqs[ap],
+                    types=VERDICT_TYPES,
+                    reprompt_cap=reprompt_cap,
+                    stage_id=stage.id,
+                )
+            verdicts[ap] = verdict
+
+        if all(v.type == "APPROVE" for v in verdicts.values()):
+            return True, ""
+
+        comments = [
+            f"- {ap}: {v.body or '(no detail)'}"
+            for ap, v in verdicts.items()
+            if v.type == "COMMENT"
+        ]
+        return False, "\n".join(comments)
+
     def _drain_responder(
         self, workflow: Workflow, stage: StageSpec, inputs: dict[str, Any], responder: TaskSpec
     ) -> None:
@@ -515,13 +598,21 @@ class TaskStageRunner:
                 f"Changes elsewhere will be rejected.\n"
             )
         ws_note = f"Your code workspace is: {self.workspace}\n" if self.workspace else ""
+        stage_all_note = ""
+        if self.workspace:
+            stage_all_note = (
+                f"\n**Before emitting DRAFT_READY**, stage ALL your changes so reviewers "
+                f"can see them with `git diff --staged HEAD`:\n"
+                f"  cd {self.workspace} && git add -A\n"
+                f"Untracked new files are invisible to `git diff HEAD` and will be missed by reviewers.\n"
+            )
         return (
             f"{self._stage_header(stage, inputs)}\n\n"
             f"You are **{producer.agent}**. Produce the deliverable for this stage, then stop.\n\n"
             f"{instructions}\n\n"
             f"## Deliverable\n\n"
             f"Write your artifact to: `{artifact_path}`\n"
-            f"{ws_note}{scope_note}\n"
+            f"{ws_note}{scope_note}{stage_all_note}\n"
             f"## Definition of done (all must pass)\n\n{dod_summary}\n\n"
             f"Do the work now in this single turn, then stop. Do not poll or wait on the bus."
         )
@@ -529,12 +620,21 @@ class TaskStageRunner:
     def _reviewer_prompt(self, workflow, stage, inputs, producer: TaskSpec, reviewer_task, draft_seq: int) -> str:
         instructions = _load_instructions(workflow, reviewer_task) if reviewer_task else ""
         artifact_path = self._artifact_path(producer) or "(see workspace)"
+        ws_review_note = ""
+        if self.workspace:
+            ws_review_note = (
+                f"\n**Reviewing code changes**: use `git diff --staged HEAD` (not `git diff HEAD`) "
+                f"in `{self.workspace}` to see ALL proposed changes including newly added files.\n"
+                f"  cd {self.workspace} && git diff --staged HEAD\n"
+                f"`git diff HEAD` only shows modifications to already-tracked files and misses new untracked files that were staged with `git add`.\n"
+            )
         return (
             f"{self._stage_header(stage, inputs)}\n\n"
             f"You are **{reviewer_task.agent if reviewer_task else 'reviewer'}**, reviewing "
             f"{producer.agent}'s draft of `{producer.artifact}`.\n\n"
             f"{instructions}\n\n"
             f"## Your task\n\n"
+            f"{ws_review_note}"
             f"Read the draft at `{artifact_path}`. Then emit EXACTLY ONE verdict in reply to "
             f"message seq {draft_seq}, and stop:\n"
             f"- `APPROVE` if it is acceptable.\n"
