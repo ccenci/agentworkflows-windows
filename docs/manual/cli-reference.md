@@ -91,6 +91,14 @@ Use it to watch all bus traffic live, inspect agent health, reply to messages,
 send new messages (optionally as interrupts), and tail agent logs — all without
 stopping the run.
 
+Interactive mode is **required** when a task-based workflow declares `human` in
+a producer's `approvals`. If the workflow has a human approver and the run is not
+interactive, the runner fails fast with:
+
+```text
+FAILED: a human approver requires --interactive; this workflow declares 'human' in a producer's approvals but the run is non-interactive
+```
+
 Interactive mode can also be enabled from the workflow inputs by setting
 `interactive: true`. The effective mode is the logical OR of the `--interactive`
 flag and that input value; either one turns it on. The resolved value is written
@@ -238,7 +246,7 @@ The compose pane walks you through:
 1. **Recipients** — type agent names separated by commas or spaces, or `*` for a
    broadcast. Unknown names are rejected and no event is sent. `human` is not a
    valid recipient. Duplicate names are de-duplicated.
-2. **Event type** — one of `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`.
+2. **Event type** — one of `ANSWER`, `APPROVE`, `COMMENT`, `REJECT`, or `MESSAGE`.
 3. **Body** — type one or more lines; finish with a **blank line** to send.
    Available compose commands:
    - `:cancel` — abort without sending.

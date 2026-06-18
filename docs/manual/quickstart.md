@@ -116,6 +116,11 @@ In interactive mode, the runner does not enforce agent-ready or stage timeout
 deadlines. The human operator supervises the run until completion, manual quit,
 or a fatal error.
 
+When a task-based workflow declares `human` in a producer's `approvals`, the
+runner requires `--interactive` so the human can review and approve (or comment
+on) drafts from the console. A non-interactive run with a human approver fails
+fast with a clear error message.
+
 See [CLI reference — Interactive mode](cli-reference.md#interactive-mode) for
 the full keybinding reference, view descriptions, and compose-flow details.
 

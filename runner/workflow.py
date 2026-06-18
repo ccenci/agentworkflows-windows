@@ -15,6 +15,8 @@ import yaml
 
 SCHEMA_RESOURCE = ("runner.schemas", "workflow-v1.json")
 
+HUMAN = "human"
+
 
 class Archetype(str, Enum):
     PRODUCER = "producer"
@@ -166,6 +168,8 @@ def _parse_tasks(
             if not dod:
                 raise WorkflowError(f"stage {sid!r} task {agent!r}: producer needs a non-empty 'dod'")
             for ap in approvals:
+                if ap == HUMAN:
+                    continue
                 if ap not in stage_agents:
                     raise WorkflowError(
                         f"stage {sid!r} task {agent!r}: approval {ap!r} is not a task agent in this stage"

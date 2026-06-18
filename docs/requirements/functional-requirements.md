@@ -302,7 +302,7 @@ Acceptance criteria:
 5. Each message row shows the full sequence number plus timestamp, type, source, destination, and a short body preview; events addressed to `human` use a dedicated `human-directed` visual style that renders as bold when the terminal supports it and remains distinguishable from the default row style in automated tests.
 6. The human can move the current selection with the up and down arrow keys and open the selected message for full reading by pressing Enter.
 7. The message detail view shows the full sequence number, type, source, destination, timestamp, body, and metadata, and allows scrolling when the content exceeds the viewport; `q` or Escape returns to the message list.
-8. From the detail view of a message addressed to `human`, the human can start a reply with `r`, choose one of the outbound event types `ANSWER`, `APPROVE`, `REJECT`, or `MESSAGE`, enter a multi-line body, cancel the draft with `:cancel` and return to the detail view with no event emitted, or emit the reply with `source=human`, `dest=` the original sender, and `metadata.reply_to_seq` referencing the original event.
+8. From the detail view of a message addressed to `human`, the human can start a reply with `r`, choose one of the outbound event types `ANSWER`, `APPROVE`, `COMMENT`, `REJECT`, or `MESSAGE`, enter a multi-line body, cancel the draft with `:cancel` and return to the detail view with no event emitted, or emit the reply with `source=human`, `dest=` the original sender, and the runner's canonical reply correlation referencing the original event sequence.
 9. While the human is composing a reply, concurrently arriving events do not redraw, duplicate, or corrupt the input prompt or any text already entered.
 10. From the message list, the human MAY compose a new outbound event with the same compose flow to one or more declared workflow agent names or broadcast; recipients are de-duplicated, and unknown names or `human` are rejected with no event emitted.
 11. Pressing `q` from the message list triggers the same human-abort path as the current interactive mode: the run emits `WORKFLOW_ABORT` with `interrupt=true`, the interface exits promptly, and the run finishes unsuccessfully.
@@ -383,3 +383,19 @@ Acceptance criteria:
 9. The TUI provides an explicit way to switch between bus view and agent view, the available keybindings are visible in the header or footer, and the documented interaction set includes arrow-key navigation, Enter to open detail, `r` to reply from a human-directed message, an explicit documented keybinding for new-message compose from the bus view, and `q` or Escape to leave the current detail or log pane using the existing quit semantics.
 10. Existing bus-view behaviors continue to work after the redesign, including arrow-key navigation, opening message detail, replying to human-directed messages, composing directed or broadcast messages, preserving reply context after send, rejecting invalid compose targets without emitting an event, and distinct styling for human-directed events.
 11. The repository includes a repeatable three-agent demo workflow for exploratory TUI testing that produces realistic bus traffic and run-local artifacts without modifying tracked workspace files.
+
+---
+
+## FR-027: Human approvers in task-based review loops
+
+The runner MUST support `human` as a valid approver identity for task-based producer reviews and MUST require interactive execution before such a review can run.
+
+Acceptance criteria:
+
+1. Workflow validation always accepts the literal approver name `human` in a producer task's `approvals` list without requiring a matching declared agent, while other unknown approver names still fail validation through the existing workflow error path.
+2. When a task-based producer review targets `human`, the runner emits the existing `DRAFT_READY` review request for the human and does not invoke an agent process on behalf of that approver.
+3. In interactive mode, task-based review orchestration waits for a human-emitted `APPROVE` or `COMMENT` verdict correlated to the current draft sequence using the same bounded matching logic used for agent approvers; a round with all approvers approving closes the producer review, and any `COMMENT` verdict sends the producer back through the existing redraft path before a fresh approval round begins.
+4. When `--interactive` is enabled for a task-based workflow, the interactive session remains available to the human while task orchestration runs concurrently, so human review requests can be seen and answered from the console without stalling the task runner thread.
+5. If any task-based producer declares `human` as an approver and the run is not interactive, the runner fails fast at execution start, before task dispatch, with a clear error stating that a human approver requires `--interactive`.
+6. Mixed approver sets that include both `human` and one or more declared agent approvers are in scope; the review round does not close until every configured approver has emitted a verdict for the current draft, regardless of whether that verdict came from a human or an agent.
+7. Automated tests cover: a `human` approver approving the first draft; a `human` approver commenting and then approving a redraft; the non-interactive fast-fail path; at least one mixed approver set containing `human` plus an agent reviewer; and preservation of existing non-human approver behavior.

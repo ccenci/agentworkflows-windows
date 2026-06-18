@@ -12,7 +12,8 @@ The product should feel like a simple, reliable engine:
 
 Interactive mode extends that CLI experience into a durable operator console for
 long-running runs: a human can watch bus traffic, inspect agent health and log
-output, and answer workflow requests without leaving the terminal.
+output, answer workflow requests, and approve or comment on task-stage review
+gates without leaving the terminal.
 
 ## Problem statement
 

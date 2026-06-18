@@ -18,7 +18,7 @@ import yaml
 from .agents import AgentManager
 from .bus import BusClient
 from .stages import StageRunner, TaskStageRunner
-from .workflow import Workflow, load_workflow, normalize_inputs
+from .workflow import HUMAN, Archetype, Workflow, load_workflow, normalize_inputs
 from .workspace import GitWorkspace
 
 
@@ -41,6 +41,16 @@ def _git_toplevel(start: Path) -> Path | None:
 
 def _is_task_based(workflow: Workflow) -> bool:
     return bool(workflow.stages) and all(s.tasks for s in workflow.stages)
+
+
+def _has_human_approver(workflow: Workflow) -> bool:
+    return any(
+        ap == HUMAN
+        for s in workflow.stages
+        for t in s.tasks
+        if t.archetype is Archetype.PRODUCER
+        for ap in t.approvals
+    )
 
 
 def _needs_workspace(workflow: Workflow) -> bool:
@@ -139,6 +149,8 @@ def execute(
     dry_run: bool = False,
     interactive: bool = False,
     resume: bool = False,
+    in_stream=None,
+    out_stream=None,
 ) -> RunResult:
     workflow = load_workflow(workflow_path)
     inputs = normalize_inputs(workflow, _load_inputs_file(inputs_path))
@@ -344,6 +356,9 @@ def execute(
             invoke=agent_mgr.invoke_once,
             defaults=workflow.defaults,
             workspace=ws_path,
+            interactive=interactive_enabled,
+            is_aborted=control.abort_requested.is_set,
+            wait_slice_seconds=1.0 if interactive_enabled else 30.0,
         )
 
         for stage in workflow.stages:
@@ -404,9 +419,9 @@ def execute(
         result.ok = True
         result.reason = "ok"
 
-    def _worker_main() -> None:
+    def _worker_main(orchestrate) -> None:
         try:
-            _orchestrate()
+            orchestrate()
         except BaseException as exc:  # noqa: BLE001 — recorded; re-raised on main thread
             # If abort was triggered by a poller-detected bus failure, label it from fatal_reason.
             if control.abort_requested.is_set() and control.fatal_reason:
@@ -415,6 +430,26 @@ def execute(
                 control.outcome["error"] = exc
         finally:
             control.workflow_done.set()
+
+    def _run_interactive(orchestrate, in_stream=None, out_stream=None) -> None:
+        from .interactive import InteractiveSession
+        nonlocal session
+        session = InteractiveSession(
+            bus=bus,
+            control=control,
+            run_id=run_id,
+            known_agents=[a.name for a in workflow.agents],
+            in_stream=in_stream,
+            out_stream=out_stream,
+        )
+        session.start()
+        worker = threading.Thread(target=_worker_main, args=(orchestrate,), daemon=False, name="orchestration")
+        worker.start()
+        session.run()           # main-thread REPL; returns on workflow_done or quit
+        session.stop()          # join poller before server teardown
+        worker.join()           # wait for orchestration to finish (≤1 s abort latency)
+        if "error" in control.outcome:
+            raise control.outcome["error"]
 
     session: Any = None
     try:
@@ -433,38 +468,31 @@ def execute(
             return result
 
         # TTY pre-check: interactive mode requires a real terminal.
-        if interactive_enabled and not (sys.stdin.isatty() and sys.stdout.isatty()):
-            result.reason = "interactive mode requires a TTY on stdin and stdout"
+        # Skipped when explicit in_stream/out_stream are provided (test seam).
+        if interactive_enabled and in_stream is None and out_stream is None:
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                result.reason = "interactive mode requires a TTY on stdin and stdout"
+                return result
+
+        # Fast-fail: a human approver requires interactive mode.
+        if _has_human_approver(workflow) and not interactive_enabled:
+            result.reason = (
+                "a human approver requires --interactive; "
+                "this workflow declares 'human' in a producer's approvals but the run is non-interactive"
+            )
             return result
 
         bus.start_server(log_path=run_dir / "bus" / "server.log", storage_dir=bus_storage)
 
         if _is_task_based(workflow):
             if interactive_enabled:
-                LOG.warning(
-                    "interactive mode is not yet supported for task-based workflows; "
-                    "running the Ralph loop non-interactively (no TUI). "
-                    "Interactive human-as-reviewer is planned (see docs/requirements/ralph-loop-requirements.md RL-015)."
-                )
-            _orchestrate_tasks()
+                _run_interactive(_orchestrate_tasks, in_stream=in_stream, out_stream=out_stream)
+            else:
+                _orchestrate_tasks()
         elif not interactive_enabled:
             _orchestrate()
         else:
-            from .interactive import InteractiveSession
-            session = InteractiveSession(
-                bus=bus,
-                control=control,
-                run_id=run_id,
-                known_agents=[a.name for a in workflow.agents],
-            )
-            session.start()
-            worker = threading.Thread(target=_worker_main, daemon=False, name="orchestration")
-            worker.start()
-            session.run()           # main-thread REPL; returns on workflow_done or quit
-            session.stop()          # join poller before server teardown
-            worker.join()           # wait for orchestration to finish (≤1 s abort latency)
-            if "error" in control.outcome:
-                raise control.outcome["error"]
+            _run_interactive(_orchestrate, in_stream=in_stream, out_stream=out_stream)
 
         return result
 

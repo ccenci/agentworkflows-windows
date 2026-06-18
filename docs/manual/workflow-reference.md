@@ -130,7 +130,9 @@ The runner sets `AGENTIC_AGENT_PERMISSION` to the declared value. The agent proc
 
 ## `stages`
 
-Stages execute in declaration order.
+Stages execute in declaration order. A stage can use the classic `agents`/`instructions`/`completion` model or the **task-based** (Ralph-loop) model via `tasks`.
+
+### Classic stages
 
 ```yaml
 stages:
@@ -158,8 +160,91 @@ stages:
 | `timeout_seconds` | no | Overrides `defaults.stage_timeout_seconds`. Must be at least 1. |
 | `completion.events` | no | List of event criteria (see below). |
 | `completion.files` | no | List of file criteria (see below). |
+| `tasks` | no | Task-based stages (Ralph-loop). If present, the runner uses the task orchestration model instead of classic `completion` criteria. |
 
 If no `completion.events` are declared, the default completion criterion is: every participating agent must emit `STAGE_COMPLETE`.
+
+### Task-based stages
+
+When a stage declares `tasks`, the runner switches to the **Ralph-loop** orchestration model. The runner drives a producer agent through its definition of done, collects reviewer verdicts on each draft, and iterates until all reviewers approve.
+
+A task-based stage must declare exactly one **producer** and at least one other task (reviewer or responder).
+
+```yaml
+stages:
+  - id: implement
+    description: "Implement the new feature."
+    tasks:
+      - agent: coder
+        type: producer
+        instructions: prompts/implement.md
+        artifact: stages/implement/outputs/feature.md
+        dod:
+          - kind: file
+            path: stages/implement/outputs/feature.md
+            min_bytes: 50
+        approvals: [reviewer]
+      - agent: reviewer
+        type: reviewer
+        reviews: coder
+        instructions: prompts/review.md
+```
+
+#### Task fields
+
+Each entry in `tasks` declares one agent's role:
+
+| Field | Required | Notes |
+| --- | --- | --- |
+| `agent` | yes | Name of the agent declared in `agents`. Must be unique within the stage's tasks. |
+| `type` | yes | One of `producer`, `reviewer`, `responder`. Exactly one producer per stage. |
+| `instructions` | no | Prompt template file (relative to `workflow.yaml`). |
+| `artifact` | no* | Producer deliverable path (relative to run directory). Required for `type: producer`. |
+| `dod` | no* | Producer definition of done: array of checks. Required for `type: producer`. See [DoD checks](#dod-checks). |
+| `approvals` | no | List of approver identities. For `type: producer`. Each named approver must approve the draft before the stage completes. See [Human approver](#human-approver). |
+| `allowed_paths` | no | Workspace path prefixes the producer may modify. Scope enforcement. |
+| `reviews` | no* | For `type: reviewer`: name of the producer agent whose draft this agent reviews. Required for reviewer tasks. |
+| `answers` | no | For `type: responder`: event types this agent answers. |
+
+#### DoD checks
+
+The producer's definition of done is an AND-set of deterministic checks. The runner evaluates all checks after each producer invocation; if any fail, the runner reprompts the producer with the failures until `defaults.reprompt_cap` is reached.
+
+| Check `kind` | Description |
+| --- | --- |
+| `file` | File exists at `path` (relative to run directory). Optional `min_bytes`. |
+| `contains` | File at `path` contains the specified `text`. |
+| `command` | Runs `command` in the workspace; exit code 0 passes. |
+| `diff` | Workspace git diff is restricted to `allowed_paths`. |
+| `json_schema` | File at `path` validates against `schema`. |
+
+#### Human approver
+
+The special approver identity `human` lets a person review the producer's draft from the interactive console. When `human` appears in a producer's `approvals`, the runner:
+
+- Emits `DRAFT_READY` to `human` (same as for agent reviewers) but does **not** spawn an agent process.
+- Waits for a human `APPROVE` or `COMMENT` verdict from the interactive console, correlated by `in_reply_to` to the draft sequence.
+- Treats the human verdict identically to an agent verdict: all-APPROVE closes the stage; any `COMMENT` triggers a producer re-draft.
+
+```yaml
+tasks:
+  - agent: coder
+    type: producer
+    artifact: stages/implement/outputs/feature.md
+    dod:
+      - kind: file
+        path: stages/implement/outputs/feature.md
+        min_bytes: 50
+    approvals: [reviewer, human]   # both must approve
+```
+
+**A `human` approver requires `--interactive`.** If the workflow declares a human approver but the run is non-interactive, the runner fails fast with:
+
+```text
+FAILED: a human approver requires --interactive; this workflow declares 'human' in a producer's approvals but the run is non-interactive
+```
+
+Workflow validation accepts `human` in `approvals` regardless of run mode; the interactive requirement is enforced at execution start, before the bus or agents start.
 
 ### Event completion criteria
 

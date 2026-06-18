@@ -78,7 +78,7 @@ what keeps it unit-testable without a terminal.
 | `workflow.py` | Parses and validates workflow YAML against `workflow-v1.json`. Builds frozen dataclasses (`Workflow`, `AgentSpec`, `StageSpec`, etc.). Normalises inputs. |
 | `bus.py` | Thin wrapper around the `agent-bus` CLI. Starts/stops the server subprocess. Exposes `emit()`, `wait()`, `log()` as Python methods. Returns `Event` dataclass instances. |
 | `agents.py` | Spawns agent subprocesses. Renders bootstrap prompts (8 substitutions + optional extra). Writes `bootstrap.md`, `pid`. Shuts down process groups on completion. |
-| `stages.py` | Emits `STAGE_START` and directed `STAGE_INSTRUCTION` events. Polls the bus in a deadline loop. Evaluates event and file completion criteria. Logs `PROGRESS` events without counting them. Emits `STAGE_COMPLETE` when all criteria pass. |
+| `stages.py` | Emits `STAGE_START` and directed `STAGE_INSTRUCTION` events. Polls the bus in a deadline loop. Evaluates event and file completion criteria. Logs `PROGRESS` events without counting them. Emits `STAGE_COMPLETE` when all criteria pass. Also hosts the task-based `TaskStageRunner` (Ralph loop): drives a producer to its definition of done, then drives each approver to an `APPROVE`/`COMMENT` verdict per draft. An approver may be an agent (invoked via the Ralph loop) or the reserved identity `human` (the runner blocks on the bus for the human's verdict instead of invoking a process). |
 | `interactive.py` | Interactive human session presented as a durable **operator console**. Runs a navigable **TUI** on the main thread with a background event poller. View state and key handling live in a headless `InteractiveController` (no TUI-library import, unit-testable). Offers two top-level views: a **bus view** (table-style event list with a pinned column header, full detail, and a split detail+compose pane for replies) and an **agent view** (per-agent liveness, `AGENT_READY` status, latest event/`PROGRESS`, and read-only stdout/stderr log tailing). Compose supports an interrupt toggle that sets the event's top-level `interrupt` flag. Agent liveness and log-file access are supplied to the session by the runner via injected callables plus `run_dir`, so this module never imports `agents.py`. Falls back to a non-curses loop when the output stream is not a TTY. |
 | `prompts/agent-bootstrap.md` | Self-contained template for the behavioral contract delivered to each agent via stdin. Contains the standard event loop, cursor guidance, file output rules, progress reporting, permission enforcement, and termination rules. |
 | `schemas/workflow-v1.json` | JSON Schema Draft 2020-12 for `workflow.yaml`. Defines patterns, enums, required fields, and size constraints. |
@@ -161,7 +161,33 @@ StageRunner.run()
                 count-based criteria: increment count_seen
 ```
 
-### Event criterion satisfaction
+### Task-stage human approver (Ralph loop)
+
+In task-based stages, `TaskStageRunner` emits `DRAFT_READY` to every approver in
+a producer's `approvals` list, then collects one verdict per approver:
+
+- **Agent approver** — driven by the Ralph loop (`drive_emit`): the agent is
+  invoked until it emits `APPROVE`/`COMMENT` in reply to that draft's seq.
+- **`human` approver** — the reserved identity `human` may appear in
+  `approvals`. Workflow validation accepts it unconditionally (it need not be a
+  declared agent), but a **non-interactive** run that declares a `human`
+  approver fails fast at `execute()` start, before the bus server is started,
+  with a clear "a human approver requires `--interactive`" message. When
+  interactive, the runner does **not** invoke a process for `human`; instead it
+  blocks on the bus (`await_human_verdict`) for a human-emitted `APPROVE`/
+  `COMMENT` correlated to the draft seq, using the same structural correlation
+  (`source=human`, type ∈ {APPROVE, COMMENT}, `in_reply_to=draft_seq`) as agent
+  reviewers. The wait has **no deadline** (consistent with §8) and exits only on
+  a verdict or human abort.
+
+A human verdict is treated identically to an agent verdict: a round in which
+**all** approvers (agents and human) emit `APPROVE` closes the producer review;
+any `COMMENT` folds its body into the producer's next prompt and triggers a
+re-draft with a fresh `DRAFT_READY` (new seq), so stale verdicts from prior
+rounds cannot satisfy the current one. Mixed sets such as `[reviewer, human]`
+close a round only once every approver has produced a verdict.
+
+
 
 | Criterion shape | Satisfied when |
 | --- | --- |
@@ -238,7 +264,7 @@ The runner itself never interprets agent output as patches. The constraint is be
 - **Stages are sequential.** Stage N+1 begins only when stage N's `StageRunResult.ok` is `True`.
 - **Agents within a stage run concurrently.** Each agent is an independent subprocess; the runner dispatches `STAGE_INSTRUCTION` to all stage agents and then polls the bus for completion criteria from any of them.
 - **The orchestration loop is single-threaded.** `bus.wait()` blocks the runner loop with a 30-second timeout slice. The stage deadline is checked on each iteration. In interactive mode the slice shrinks to 1 second and the stage deadline (and the AGENT_READY deadline) are **disabled**: the loop keeps polling until criteria are met, an explicit `STAGE_FAILED`/abort arrives, or a fatal bus error occurs — never auto-failing on elapsed time.
-- **Interactive mode adds one background thread.** When `--interactive` is active, the stage orchestration runs on a background worker thread while `InteractiveSession` owns the main-thread TUI loop. Ownership is lock-free: `workflow_done`/`outcome` are written only by the worker, `abort_requested` may be set idempotently by either side, and `fatal_reason` is published before `abort_requested` so it is observed first. The background poller thread only appends to the `InteractiveController` message-list model; it never touches the in-progress input buffer, so concurrent events cannot corrupt a reply being composed. Non-interactive runs remain single-threaded.
+- **Interactive mode adds one background thread.** When `--interactive` is active, the stage orchestration runs on a background worker thread while `InteractiveSession` owns the main-thread TUI loop. This applies to **both** agent-based (`_orchestrate`) and task-based (`_orchestrate_tasks`) workflows — the same worker/console split is used for each. Ownership is lock-free: `workflow_done`/`outcome` are written only by the worker, `abort_requested` may be set idempotently by either side, and `fatal_reason` is published before `abort_requested` so it is observed first. The background poller thread only appends to the `InteractiveController` message-list model; it never touches the in-progress input buffer, so concurrent events cannot corrupt a reply being composed. In task-based interactive runs the `TaskStageRunner`'s human-approver wait observes `abort_requested` within one wait slice and unwinds as `StageFailed`. Non-interactive runs remain single-threaded.
 - **Agent subprocesses use `start_new_session=True`.** Shutdown sends SIGTERM to the process group, ensuring agent child processes are also terminated.
 
 ## 9. Scope and run identity
@@ -280,6 +306,16 @@ error occurs — it is never failed by an elapsed deadline.
 - **Bus view — table.** Events render as an aligned table with fixed-width `seq`, `timestamp`, `from`, `to`, and `type` columns and a `body` column that consumes the remaining terminal width (no 60-char cap) and re-flows on the next render after a resize. A column header row stays pinned above the scrolling list. Events addressed to `human` are rendered bold/distinct. Up/Down move the selection; Enter opens a full detail view (seq, type, source, dest, timestamp, body, metadata) with scrolling; `q`/Esc returns to the list.
 - **Bus view — split reply/compose.** From a `dest=human` message's detail view, `r` opens a **split** layout: the selected message stays visible in the top pane while the compose pane occupies the bottom — the human is never dumped back to the plain list on entering reply. From the list, `c` composes a new outbound event to one agent, several named agents, or broadcast. The compose pane shows a visible summary (recipient(s), event type, and interrupt state), supports multi-line body entry, `:cancel` to abort without emitting, and `:interrupt` to toggle the outbound event's **top-level `interrupt` flag** (the runner's canonical interrupt representation, equivalent to `agent-bus --interrupt`; not `metadata.interrupt`). A successful **reply** restores the detail view of the replied-to message (matched by seq) rather than the list; a successful new-message compose returns to the list. Replies carry `source=human`, `dest=` original sender, and `metadata.reply_to_seq`; recipients are de-duplicated and unknown names rejected with no event emitted.
 - **Agent view.** Lists every declared agent (in declared order) with: process liveness (from `liveness_provider`), whether `AGENT_READY` has been observed, the latest event type seen from that agent, its timestamp, and a concise status summary preferring the latest `PROGRESS` body. The controller derives the per-agent status from ingested events (those whose `source` is a known agent); liveness is sampled at render time. Selecting an agent and pressing Enter/`l` opens a read-only **log tail** of `agents/{name}/stdout.log` (toggle to `stderr.log`); the driver re-reads via `log_reader` on each refresh tick so newly appended lines appear. A missing log renders a placeholder, never an error.
+- **Task-based interactive runs.** Task-based (Ralph-loop) workflows now honour
+  `--interactive`: `run.py` runs `_orchestrate_tasks()` on the worker thread
+  while `InteractiveSession` owns the main-thread console, the same pattern used
+  for agent-based stages (§8). This lets the human see `DRAFT_READY` review
+  requests and emit `APPROVE`/`COMMENT` from the console for producer tasks that
+  name `human` as an approver (see §4, *Task-stage human approver*). Replying to
+  a `DRAFT_READY` defaults to an `APPROVE` verdict and the human may override
+  with `COMMENT`; correlation to the draft seq is preserved by the existing
+  reply handling. A non-interactive run that declares a `human` approver fails
+  fast before any agent or bus server starts.
 - **No runner-enforced timeout.** While interactive mode is enabled, `run.py`'s AGENT_READY gate and `StageRunner.run()` run with their deadlines disabled (see §3, §4, §8). A slow or absent agent does not auto-fail the run; it is surfaced in the agent view for the human to act on. Existing explicit failure signals (`STAGE_FAILED`), human abort (`q`), and fatal bus errors still terminate the run.
 - **Structural input safety.** Rendering is a full repaint from model state. The background poller feeds new events to `InteractiveController.ingest_event()`, which mutates only the message-list and agent-status models and never writes to or re-emits the in-progress input buffer. Failed sends preserve the draft for retry. When the output stream is not a TTY (tests/CI), `run()` uses a non-curses fallback loop and key handling is exercised directly against the controller.
 - **Lifecycle.** The session exits cleanly on `WORKFLOW_COMPLETE` and on `WORKFLOW_ABORT`/fatal error (after rendering the final outcome). UI state (views, selections, drafts) is run-local and not persisted. Persistent bus failure sets `fatal_reason` and requests abort. Active-stage `PROGRESS` events surface both in the bus feed and as agent-view status.

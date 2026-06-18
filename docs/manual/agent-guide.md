@@ -170,6 +170,7 @@ All events use the AgentBus scope `{workflow.name}.{run_id}`.
 | `STAGE_COMPLETE` | agent or runner | broadcast | Agent signals completion; runner echoes when all criteria pass. |
 | `STAGE_FAILED` | agent | broadcast | Agent signals unrecoverable failure for the stage. |
 | `PROGRESS` | agent | broadcast | Periodic status during a long-running task. Informational only; never counts toward completion. |
+| `DRAFT_READY` | runner | directed to approver | The producer's draft is ready for review. Used in task-based stages to request APPROVE/COMMENT from reviewers or `human`. |
 | `WORKFLOW_COMPLETE` | runner | broadcast | All stages and artifact checks passed. |
 | `WORKFLOW_ABORT` | runner | broadcast, interrupt | Run aborted due to stage failure, timeout, or unhandled exception. |
 

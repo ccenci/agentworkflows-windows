@@ -137,3 +137,45 @@ def drive_producer(
     reason = f"{agent} did not satisfy its definition of done after {reprompt_cap} attempts:\n{result.feedback()}"
     bus.emit("STAGE_FAILED", source="runner", body=reason, metadata={"stage_id": stage_id})
     raise StageFailed(stage_id, reason)
+
+
+def await_human_verdict(
+    *,
+    bus: BusClient,
+    reply_to: int,
+    types: Sequence[str],
+    stage_id: str,
+    wait_slice_seconds: float = 1.0,
+    is_aborted: Callable[[], bool] | None = None,
+    source: str = "human",
+    after: int = 0,
+) -> Event:
+    """Block until `source` emits one of `types` in reply to `reply_to`.
+
+    No deadline: returns only on a matching verdict or abort. Mirrors
+    drive_emit's structural check (find_reply) but never invokes a process.
+    """
+
+    def check() -> Event | None:
+        return bus.find_reply(source=source, types=types, in_reply_to=reply_to, after=after)
+
+    existing = check()
+    if existing is not None:
+        return existing
+
+    while True:
+        if is_aborted is not None and is_aborted():
+            raise StageFailed(stage_id, "aborted by human")
+        event = bus.wait(
+            types=list(types),
+            source=source,
+            in_reply_to=reply_to,
+            after=after,
+            timeout=wait_slice_seconds,
+        )
+        if event is not None:
+            return event
+        # timeout slice expired with no match: re-check (covers races) and loop
+        hit = check()
+        if hit is not None:
+            return hit

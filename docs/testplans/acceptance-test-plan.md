@@ -4,9 +4,9 @@
 
 | Field | Value |
 | --- | --- |
-| Date | 2026-06-06 |
+| Date | 2026-06-18 |
 | Status | Draft |
-| Tested sources | `docs/requirements/functional-requirements.md`, `docs/designs/arch-overview.md`, `docs/manual/cli-reference.md`, `docs/manual/quickstart.md`, `docs/manual/agent-guide.md`, `runner/prompts/agent-bootstrap.md`, `tests/test_agents.py`, `tests/test_interactive.py`, `tests/test_run_interactive.py` |
+| Tested sources | `docs/requirements/functional-requirements.md`, `docs/requirements/ralph-loop-requirements.md`, `docs/designs/arch-overview.md`, `docs/manual/cli-reference.md`, `docs/manual/quickstart.md`, `docs/manual/agent-guide.md`, `runner/prompts/agent-bootstrap.md`, `tests/test_agents.py`, `tests/test_interactive.py`, `tests/test_run_interactive.py`, `tests/test_task_stage.py`, `tests/test_workflow.py` |
 
 ## 1. Purpose
 
@@ -35,6 +35,7 @@ This plan defines acceptance validation for the agentic workflow runner MVP. The
 | P0 | `finally` block executes on any outcome: agents shut down, bus stops, summary is written. |
 | P0 | Interactive mode shows a live mail-reader-style event list, keeps reply composition isolated from concurrent event traffic, and aborts or fails cleanly on quit and bus loss. |
 | P0 | The shared bootstrap prompt tells every agent to emit `AGENT_READY` before entering the blocking bus-wait loop, and the rendered startup command uses the concrete agent identity. |
+| P0 | Task-based producer reviews accept `human` as an approver, converge on human `APPROVE`/`COMMENT` verdicts, preserve mixed-approver behaviour, and fail fast with a clear message when `--interactive` is absent. |
 | P1 | Input normalisation honours required fields, defaults, and override precedence. |
 | P1 | Event criteria (source-set, count) and file criteria are evaluated correctly. |
 | P1 | Dry-run mode validates and renders prompts without starting bus or agents. |
@@ -349,13 +350,14 @@ Use isolated temporary directories for all automated tests.
 | ATP-019.6 | Human-directed styling. | Events addressed to `human` use the dedicated `human-directed` style; bold is used when the terminal supports it, and the style remains distinguishable in automated tests. |
 | ATP-019.7 | Arrow-key navigation and open. | Up/down moves the current selection, and Enter opens the selected message without typed commands. |
 | ATP-019.8 | Detail view content and exit. | Detail view shows full sequence number, type, source, destination, timestamp, body, and metadata; long content scrolls; `q` and Escape return to the list. |
-| ATP-019.9 | Reply from detail view. | For a human-addressed message, `r` opens reply compose; allowed types are `ANSWER`/`APPROVE`/`REJECT`/`MESSAGE`; multi-line body emits `source=human`, `dest=` original sender, and `metadata.reply_to_seq`. |
+| ATP-019.9 | Reply from detail view. | For a human-addressed message, `r` opens reply compose; allowed types are `ANSWER`/`APPROVE`/`COMMENT`/`REJECT`/`MESSAGE`; multi-line body emits `source=human`, `dest=` original sender, and `metadata.reply_to_seq`. |
 | ATP-019.10 | Reply cancel. | Entering `:cancel` abandons the draft, returns to the detail view, and emits no event. |
 | ATP-019.11 | Reply under concurrent traffic. | Incoming events during reply composition do not redraw, duplicate, or corrupt the compose prompt or already-entered text. |
 | ATP-019.12 | Compose from message list. | Compose supports single-recipient, multi-recipient, and broadcast sends; valid recipients are declared workflow agents only; `human` and unknown names are rejected; valid recipients are de-duplicated. |
 | ATP-019.13 | Quit from list view. | Pressing `q` from the list triggers the existing human-abort path: `WORKFLOW_ABORT` is emitted with `interrupt=true`, the interface exits promptly, and the run fails. |
 | ATP-019.14 | Terminal lifecycle and fatal bus loss. | Interface exits cleanly on `WORKFLOW_COMPLETE` and `WORKFLOW_ABORT`; bus loss surfaces a one-line user-visible fatal error mentioning the bus connection loss and ends the run unsuccessfully. |
 | ATP-019.15 | Interactive regression surface. | Existing interactive activation, quorum, and lifecycle acceptance tests continue to pass alongside the TUI-specific cases. |
+| ATP-019.16 | Reply to `DRAFT_READY`. | Replying to a human-directed `DRAFT_READY` defaults to `APPROVE`, allows override to `COMMENT`, and preserves `in_reply_to` correlation to the selected draft sequence. |
 
 ### ATP-020: Self-contained runner bootstrap
 
@@ -403,7 +405,7 @@ Use isolated temporary directories for all automated tests.
 
 ### ATP-023: Mandatory AGENT_READY startup sequence
 
-**References:** FR-025, FR-026, FR-027  
+**References:** FR-025, FR-026  
 **Priority:** P0  
 **Method:** Unit tests on `render_bootstrap()` plus prompt and manual-document inspection.
 
@@ -414,6 +416,24 @@ Use isolated temporary directories for all automated tests.
 | ATP-023.3 | Render a bootstrap with a concrete agent name via `render_bootstrap()`. | The rendered output contains `AGENT_READY` and the `--source` argument contains the concrete agent name rather than `{agent_name}`. |
 | ATP-023.4 | Render a bootstrap with workflow-specific content appended after `BOOTSTRAP_TRANSITION`. | The `AGENT_READY` emit command appears before the appended workflow-specific content, and the blocking `agent-bus wait` guidance remains the second startup step. |
 | ATP-023.5 | Inspect `docs/manual/agent-guide.md`. | The runner-provided instructions section contains a startup-sequence note stating that every agent emits `AGENT_READY` before blocking on the bus. |
+
+### ATP-024: Human approvers in task-stage review loops
+
+**References:** FR-021, FR-027  
+**Priority:** P0  
+**Method:** Workflow-validation unit tests, task-stage integration tests with a real bus and fake invoker, and threaded interactive integration tests through `InteractiveSession`. Manual terminal smoke is acceptable only as a fallback for the threaded interactive path.
+
+| ID | Scenario | Expected result |
+| --- | --- | --- |
+| ATP-024.1 | Workflow validation with `approvals: ["human"]`. | `load_workflow()` accepts the workflow even though `human` is not a declared agent. |
+| ATP-024.2 | Workflow validation with an unknown non-human approver. | Validation still fails through the existing `WorkflowError` path naming the unknown approver. |
+| ATP-024.3 | Producer with `approvals: ["human"]`; simulated human emits `APPROVE` in reply to the draft sequence. | The review loop converges on the first round, the stage completes successfully, and the producer is not re-invoked for a redraft. |
+| ATP-024.4 | Producer with `approvals: ["human"]`; simulated human emits `COMMENT` then `APPROVE` for the next draft sequence. | The first comment triggers a producer redraft, a fresh `DRAFT_READY` is emitted with a new sequence, and the later approval converges the review loop. |
+| ATP-024.5 | Mixed approver set `["reviewer", "human"]`. | The round stays open until both the agent reviewer and the human have emitted verdicts for the current draft; order does not matter. |
+| ATP-024.6 | Non-interactive run with a `human` approver. | `execute()` fails before task dispatch with `ok=false` and a clear message that a human approver requires `--interactive`; no reviewer agent is invoked for the human path. |
+| ATP-024.7 | Real threaded interactive run; human replies `APPROVE` from the console to `DRAFT_READY`. | Task orchestration runs concurrently with `InteractiveSession`, the review request is surfaced in the console, the emitted verdict has `source="human"` and correct `in_reply_to`, and the run completes successfully. |
+| ATP-024.8 | Real threaded interactive run; human replies `COMMENT` then `APPROVE` from the console. | The console-driven comment produces a second `DRAFT_READY`, the second reply targets the new draft sequence, and the run completes after the redraft. |
+| ATP-024.9 | Existing all-agent approver flow after human-approver support is added. | Existing agent-only approval tests continue to pass with no behavioural change to non-human reviewers. |
 
 ## 7. Requirement traceability matrix
 
@@ -439,13 +459,13 @@ Use isolated temporary directories for all automated tests.
 | FR-018 | ATP-017 |
 | FR-019 | ATP-018 |
 | FR-020 | ATP-006 |
-| FR-021 | ATP-019 |
+| FR-021 | ATP-019, ATP-024 |
 | FR-022 | ATP-020 |
 | FR-023 | ATP-021 |
 | FR-024 | ATP-022 |
 | FR-025 | ATP-023 |
 | FR-026 | ATP-023 |
-| FR-027 | ATP-023 |
+| FR-027 | ATP-024 |
 
 ## 8. Suggested automation layers
 

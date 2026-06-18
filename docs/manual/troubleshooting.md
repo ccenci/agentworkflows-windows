@@ -16,6 +16,7 @@ Use this page when a run fails or behaves unexpectedly.
 | `WorkflowError: … schema validation failed` | The workflow YAML does not conform to the schema. | Run `runner validate workflow.yaml` for the exact field path and error message. Fix the field and re-validate. |
 | `WorkflowError: missing required input: {name}` | A required input has no value and no default. | Supply the value in `--input inputs.yaml` or add a `default` to the workflow YAML. |
 | `WorkflowError: duplicate agent names` or `duplicate stage id` | Two agents or stages share the same `name`/`id`. | Ensure every `agents[].name` and `stages[].id` is unique within the workflow. |
+| `FAILED: a human approver requires --interactive` | A task-based workflow declares `human` in a producer's `approvals` but the run is non-interactive. | Add `--interactive` to the command, or set `interactive: true` in the inputs file. If running in CI or piped output, remove `human` from the approvals list. |
 | Stage completion criterion never satisfied — source filter | An agent emitted `STAGE_COMPLETE` but the criterion requires a different source. | Check that the agent's `AGENTIC_AGENT_NAME` matches the `source` listed in the event criterion. The agent must use `--source "$AGENTIC_AGENT_NAME"` when emitting. |
 | Stage instruction file not found | `instructions.{agent}` references a path that does not resolve relative to `workflow.yaml`. | Verify the path exists. Paths in `instructions` are resolved relative to the directory containing `workflow.yaml`. |
 

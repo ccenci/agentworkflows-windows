@@ -12,7 +12,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .bus import BusClient, Event
 from .workflow import StageSpec, Workflow, TaskSpec, Archetype
@@ -262,8 +262,8 @@ class StageRunner:
 # ===========================================================================
 
 from . import dod as dod_engine
-from .invoker import StageFailed, drive_emit, drive_producer
-from .workflow import WorkflowDefaults
+from .invoker import StageFailed, await_human_verdict, drive_emit, drive_producer
+from .workflow import HUMAN, WorkflowDefaults
 
 VERDICT_TYPES = ["APPROVE", "COMMENT"]
 
@@ -299,6 +299,9 @@ class TaskStageRunner:
         workspace: Path | None = None,
         runner_source: str = "runner",
         resume: bool = False,
+        interactive: bool = False,
+        is_aborted: Callable[[], bool] | None = None,
+        wait_slice_seconds: float = 1.0,
     ) -> None:
         self.run_dir = run_dir
         self.bus = bus
@@ -307,6 +310,9 @@ class TaskStageRunner:
         self.workspace = workspace
         self.runner_source = runner_source
         self.resume = resume
+        self.interactive = interactive
+        self.is_aborted = is_aborted
+        self.wait_slice_seconds = wait_slice_seconds
 
     def run(self, *, workflow: Workflow, stage: StageSpec, inputs: dict[str, Any]) -> StageRunResult:
         LOG.info("stage %s: starting (task model)", stage.id)
@@ -436,18 +442,30 @@ class TaskStageRunner:
 
             verdicts: dict[str, Event] = {}
             for ap in approvers:
-                reviewer_task = reviewers_by_agent.get(ap)
-                base_prompt = self._reviewer_prompt(workflow, stage, inputs, producer, reviewer_task, draft_seqs[ap])
-                verdict = drive_emit(
-                    bus=self.bus,
-                    invoke=self.invoke,
-                    agent=ap,
-                    base_prompt=base_prompt,
-                    reply_to=draft_seqs[ap],
-                    types=VERDICT_TYPES,
-                    reprompt_cap=reprompt_cap,
-                    stage_id=stage.id,
-                )
+                if ap == HUMAN:
+                    verdict = await_human_verdict(
+                        bus=self.bus,
+                        reply_to=draft_seqs[ap],
+                        types=VERDICT_TYPES,
+                        stage_id=stage.id,
+                        wait_slice_seconds=self.wait_slice_seconds,
+                        is_aborted=self.is_aborted,
+                    )
+                else:
+                    reviewer_task = reviewers_by_agent.get(ap)
+                    base_prompt = self._reviewer_prompt(
+                        workflow, stage, inputs, producer, reviewer_task, draft_seqs[ap]
+                    )
+                    verdict = drive_emit(
+                        bus=self.bus,
+                        invoke=self.invoke,
+                        agent=ap,
+                        base_prompt=base_prompt,
+                        reply_to=draft_seqs[ap],
+                        types=VERDICT_TYPES,
+                        reprompt_cap=reprompt_cap,
+                        stage_id=stage.id,
+                    )
                 verdicts[ap] = verdict
 
             if all(v.type == "APPROVE" for v in verdicts.values()):

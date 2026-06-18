@@ -43,6 +43,7 @@ _ANSI_RESET = "\033[0m"
 _TYPE_COLORS: dict[str, str] = {
     "QUESTION":          "\033[33m",   # yellow
     "REVIEW_REQUEST":    "\033[34m",   # blue
+    "DRAFT_READY":       "\033[34m",   # blue (review request for task stages)
     "APPROVE":           "\033[32m",   # green
     "REJECT":            "\033[31m",   # red
     "STAGE_FAILED":      "\033[31m",
@@ -428,7 +429,7 @@ class InteractiveSession:
             draft_type, draft_body = self._pending_drafts[orig.seq]
             self._write_line(f"  (preserved draft — type={draft_type}, body: {draft_body[:60]!r})")
 
-        default_type = draft_type or {"REVIEW_REQUEST": "APPROVE", "QUESTION": "ANSWER"}.get(orig.type, "ANSWER")
+        default_type = draft_type or {"REVIEW_REQUEST": "APPROVE", "DRAFT_READY": "APPROVE", "QUESTION": "ANSWER"}.get(orig.type, "ANSWER")
         reply_type_raw = self._prompt(f"Reply type [{default_type}]: ")
         if reply_type_raw is None:
             return
@@ -452,7 +453,8 @@ class InteractiveSession:
         if "stage_id" in orig.metadata:
             metadata["stage_id"] = orig.metadata["stage_id"]
 
-        if self._emit_human(reply_type, dest=dest, body=body, metadata=metadata):
+        if self._emit_human(reply_type, dest=dest, body=body, metadata=metadata,
+                            in_reply_to=orig.seq):
             orig.handled = True
             self._pending_drafts.pop(orig.seq, None)
             self._write_line(f"Reply sent. Message [{n}] marked handled.")
@@ -602,10 +604,12 @@ class InteractiveSession:
         body: str,
         metadata: dict[str, Any] | None,
         interrupt: bool = False,
+        in_reply_to: int | None = None,
     ) -> bool:
         try:
             self.bus.emit(event_type, source="human", dest=dest, body=body,
-                          metadata=metadata, interrupt=interrupt)
+                          metadata=metadata, interrupt=interrupt,
+                          in_reply_to=in_reply_to)
             return True
         except BusUnavailable as exc:
             self._write_line(f"Error: failed to send event: {exc}")
@@ -1087,7 +1091,7 @@ class InteractiveSession:
                     break
         if not orig.source:
             return
-        default_type = {"REVIEW_REQUEST": "APPROVE", "QUESTION": "ANSWER"}.get(orig.type, "ANSWER")
+        default_type = {"REVIEW_REQUEST": "APPROVE", "DRAFT_READY": "APPROVE", "QUESTION": "ANSWER"}.get(orig.type, "ANSWER")
         self._compose = ComposeState(
             orig=orig, dest=[orig.source], type=default_type, step="body"
         )
@@ -1122,11 +1126,13 @@ class InteractiveSession:
         if cs.dest is None:
             # broadcast
             ok = self._emit_human(cs.type, dest=None, body=body, metadata=meta,
-                                  interrupt=cs.interrupt)
+                                  interrupt=cs.interrupt,
+                                  in_reply_to=cs.orig.seq if cs.orig is not None else None)
         else:
             ok = all(
                 self._emit_human(cs.type, dest=d, body=body, metadata=meta,
-                                 interrupt=cs.interrupt)
+                                 interrupt=cs.interrupt,
+                                 in_reply_to=cs.orig.seq if cs.orig is not None else None)
                 for d in cs.dest
             )
 
