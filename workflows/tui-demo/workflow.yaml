@@ -52,24 +52,22 @@ stages:
       Single stage designed to exercise every TUI surface: bus table updates,
       PROGRESS events, human-directed QUESTION and REVIEW_REQUEST, inter-agent
       messages, agent status tracking, and log tailing.
-    tasks:
-      - agent: alpha
-        type: producer
-        artifact: stages/tui-exercise/outputs/alpha-summary.md
-        instructions: prompts/tui-exercise-alpha.md
-        approvals: [gamma]
-        dod:
-          - kind: file
-            path: stages/tui-exercise/outputs/alpha-summary.md
-            min_bytes: 1
-      - agent: gamma
-        type: reviewer
-        reviews: alpha
-        instructions: prompts/tui-exercise-gamma.md
-      - agent: beta
-        type: responder
-        answers: [MESSAGE, QUESTION]
-        instructions: prompts/tui-exercise-beta.md
+    agents: [alpha, beta, gamma]
+    instructions:
+      alpha: prompts/tui-exercise-alpha.md
+      beta: prompts/tui-exercise-beta.md
+      gamma: prompts/tui-exercise-gamma.md
+    completion:
+      events:
+        - type: STAGE_COMPLETE
+          source: [alpha, beta, gamma]
+      files:
+        - path: stages/tui-exercise/outputs/alpha-summary.txt
+          min_bytes: 1
+        - path: stages/tui-exercise/outputs/beta-output.txt
+          min_bytes: 1
+        - path: stages/tui-exercise/outputs/gamma-review.txt
+          min_bytes: 1
     timeout_seconds: 3600
 
 defaults:

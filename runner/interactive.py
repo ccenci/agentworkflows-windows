@@ -172,6 +172,7 @@ class InteractiveSession:
         self._agent_selected: int = 0
         self._log_stream: str = "stdout"
         self._log_scroll: int = 0
+        self._log_stream_cycle: list[str] = ["stdout", "stderr", "copilot.log"]
         self._compose: ComposeState | None = None
         self._agent_statuses: dict[str, AgentStatus] = {
             n: AgentStatus(name=n) for n in self.agents_order
@@ -720,7 +721,7 @@ class InteractiveSession:
             if self._agent_mode == AgentMode.LIST:
                 mode_label = " \u2191\u2193=nav  ENTER=log  b=bus  q=quit"
             else:
-                mode_label = " \u2191\u2193=scroll  t=stdout/stderr  Esc/q=back"
+                mode_label = " \u2191\u2193=scroll  t=cycle logs  Esc/q=back"
         return f"Agent Workflow  {view_label}{mode_label}"
 
     def _tui_col_header_text(self, width: int) -> str:
@@ -974,7 +975,8 @@ class InteractiveSession:
                 self._agent_mode = AgentMode.LOG_TAIL
                 self._log_scroll = 0
             elif key == "t":
-                self._log_stream = "stderr" if self._log_stream == "stdout" else "stdout"
+                idx = self._log_stream_cycle.index(self._log_stream)
+                self._log_stream = self._log_stream_cycle[(idx + 1) % len(self._log_stream_cycle)]
             elif key in ("q", "Q"):
                 self._quit_tui()
         elif self._agent_mode == AgentMode.LOG_TAIL:
@@ -983,7 +985,8 @@ class InteractiveSession:
             elif key in ("down", "j"):
                 self._log_scroll = max(0, self._log_scroll - 1)
             elif key == "t":
-                self._log_stream = "stderr" if self._log_stream == "stdout" else "stdout"
+                idx = self._log_stream_cycle.index(self._log_stream)
+                self._log_stream = self._log_stream_cycle[(idx + 1) % len(self._log_stream_cycle)]
                 self._log_scroll = 0
             elif key in ("q", "Q", "esc"):
                 self._agent_mode = AgentMode.LIST
