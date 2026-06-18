@@ -1,0 +1,47 @@
+change_request: >
+  Implement interactive human-as-reviewer support in the Ralph-loop task model
+  (requirement RL-015, see docs/requirements/ralph-loop-requirements.md).
+
+  Background: the runner's task-based stages (runner/stages.py, TaskStageRunner)
+  drive a producer to its definition of done, then emit DRAFT_READY to each
+  approver and wait for an APPROVE/COMMENT verdict correlated by in_reply_to.
+  Today every approver is an agent process invoked via
+  AgentManager.invoke_once, so there is no way for a human to be an approver,
+  and `--interactive` is currently ignored for task-based workflows (run.py logs
+  a warning and runs non-interactively).
+
+  Required change:
+  1. Allow the identity `human` to appear in a producer task's `approvals` list.
+     Workflow validation (runner/workflow.py) must accept `human` as an approver
+     even though it is not a declared agent.
+  2. In TaskStageRunner, when an approver is `human`, do NOT invoke an agent
+     process. Instead, surface the review request (DRAFT_READY is already
+     emitted to the approver) and wait for a human-emitted APPROVE or COMMENT
+     event on the bus, in_reply_to the draft seq, using the same bounded,
+     structural logic used for agent reviewers. A human verdict is treated
+     identically to an agent verdict: all-APPROVE closes the stage; any COMMENT
+     triggers a producer re-draft.
+  3. Wire `--interactive` for task-based workflows in runner/run.py: run the task
+     orchestration in a worker thread while the InteractiveSession runs on the
+     main thread, so the human can see DRAFT_READY review requests and emit
+     APPROVE/COMMENT from the console. A non-interactive run that has a `human`
+     approver must fail fast with a clear message (a human approver requires
+     --interactive).
+  4. Keep all existing non-human approver behaviour and tests passing.
+
+  Acceptance criteria (make these tests):
+  - A producer with `approvals: [human]`: a simulated human emits APPROVE on the
+    bus in_reply_to the draft seq; assert the stage converges and the producer
+    is approved.
+  - A producer with `approvals: [human]`: the human emits COMMENT first
+    (triggering a re-draft) then APPROVE; assert convergence after the re-draft.
+  - A `human` approver in a non-interactive run fails fast with a clear error.
+  - The full existing suite (`python -m pytest -q`) continues to pass.
+
+scope_hint: >
+  runner/stages.py (TaskStageRunner human-approver path), runner/workflow.py
+  (allow `human` in approvals validation), runner/run.py (interactive task
+  orchestration + non-interactive guard), tests/ (new tests). Do not change the
+  AgentBus client (runner/bus.py) or the DoD engine (runner/dod.py).
+
+interactive: false

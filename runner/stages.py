@@ -395,6 +395,7 @@ class TaskStageRunner:
                 reprompt_cap=reprompt_cap,
                 stage_id=stage.id,
                 bus=self.bus,
+                force_invoke=bool(comments_feedback),
             )
 
             if not approvers:

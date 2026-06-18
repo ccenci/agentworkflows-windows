@@ -104,14 +104,18 @@ def drive_producer(
     reprompt_cap: int,
     stage_id: str,
     bus: BusClient,
+    force_invoke: bool = False,
 ) -> DodResult:
     """Drive a producer until its definition of done passes (RL-003/RL-017).
 
     Failed-check output is folded into the next prompt (RL-007). Raises
     StageFailed on exhaustion.
+    
+    If force_invoke is True, invoke the agent at least once even if DoD is already
+    satisfied (used when reviewers emit COMMENT feedback that needs incorporation).
     """
     result = dod_check()
-    if result.ok:
+    if result.ok and not force_invoke:
         LOG.info("producer %s: definition of done already satisfied", agent)
         return result
 
