@@ -3,26 +3,27 @@ kind: Workflow
 metadata:
   name: tui-demo
   description: >
-    Three-agent demo workflow for repeatable, side-effect-free exploratory
-    TUI testing. Generates realistic bus traffic (PROGRESS, QUESTION,
-    REVIEW_REQUEST, inter-agent MESSAGE) without modifying any tracked files.
-  version: "0.1.0"
+    End-to-end runner and TUI showcase built on the task-stage model.
+    Exercises producer/reviewer/responder orchestration, human approvals,
+    progress reporting, inter-agent messaging, questions, and review requests
+    without modifying tracked repository files.
+  version: "0.2.0"
 
 inputs:
   - name: topic
-    description: "Short topic or prompt for the demo scenario (any text is fine)."
+    description: "Scenario focus for this demo run."
     required: false
-    default: "demonstrate the TUI"
+    default: "exercise runner orchestration and TUI interactions"
   - name: interactive
-    description: "Set true to enable the interactive operator console."
+    description: "Enable interactive operator participation in review gates."
     required: false
     default: true
 
 agents:
   - name: alpha
     role: >
-      Coordinator: emits progress updates, asks the human a question, waits for
-      the answer, then signals completion.
+      Coordinator and narrator. Owns storyboard and final recap deliverables,
+      emits progress, and drives human-visible demo signals.
     permission: review_only
     model:
       name: gpt-5.4
@@ -30,8 +31,8 @@ agents:
 
   - name: beta
     role: >
-      Worker: emits progress updates, sends an inter-agent message to gamma,
-      then signals completion.
+      Simulation producer and reviewer. Owns the middle-stage simulation log
+      and reviews early storyboard quality.
     permission: review_only
     model:
       name: gpt-5.4
@@ -39,37 +40,132 @@ agents:
 
   - name: gamma
     role: >
-      Reviewer: waits for a message from beta, asks the human for approval,
-      waits for the response, then signals completion.
+      Reviewer and responder. Reviews beta outputs, answers directed questions,
+      and owns the explicit review gate artifact.
     permission: review_only
     model:
       name: gpt-5.4
     bootstrap_prompt_file: prompts/gamma-bootstrap.md
 
 stages:
-  - id: tui-exercise
+  - id: storyboard
     description: >
-      Single stage designed to exercise every TUI surface: bus table updates,
-      PROGRESS events, human-directed QUESTION and REVIEW_REQUEST, inter-agent
-      messages, agent status tracking, and log tailing.
-    agents: [alpha, beta, gamma]
-    instructions:
-      alpha: prompts/tui-exercise-alpha.md
-      beta: prompts/tui-exercise-beta.md
-      gamma: prompts/tui-exercise-gamma.md
-    completion:
-      events:
-        - type: STAGE_COMPLETE
-          source: [alpha, beta, gamma]
-      files:
-        - path: stages/tui-exercise/outputs/alpha-summary.txt
-          min_bytes: 1
-        - path: stages/tui-exercise/outputs/beta-output.txt
-          min_bytes: 1
-        - path: stages/tui-exercise/outputs/gamma-review.txt
-          min_bytes: 1
-    timeout_seconds: 3600
+      Alpha drafts the run storyboard. Beta reviews it. Gamma acts as
+      responder for any directed questions.
+    tasks:
+      - agent: alpha
+        type: producer
+        artifact: stages/storyboard/outputs/storyboard.md
+        instructions: prompts/storyboard-alpha.md
+        approvals: [beta, human]
+        dod:
+          - kind: file
+            path: stages/storyboard/outputs/storyboard.md
+            min_bytes: 180
+          - kind: contains
+            path: stages/storyboard/outputs/storyboard.md
+            pattern: "Operator Goal:"
+          - kind: contains
+            path: stages/storyboard/outputs/storyboard.md
+            pattern: "Open Questions:"
+      - agent: beta
+        type: reviewer
+        reviews: alpha
+        instructions: prompts/storyboard-beta.md
+      - agent: gamma
+        type: responder
+        instructions: prompts/storyboard-gamma.md
+        answers: [QUESTION]
+    timeout_seconds: 1800
+
+  - id: simulation
+    description: >
+      Beta produces a simulation log with progress and inter-agent messaging.
+      Gamma reviews for completeness and realism.
+    tasks:
+      - agent: beta
+        type: producer
+        artifact: stages/simulation/outputs/simulation-log.md
+        instructions: prompts/simulation-beta.md
+        approvals: [gamma]
+        dod:
+          - kind: file
+            path: stages/simulation/outputs/simulation-log.md
+            min_bytes: 160
+          - kind: contains
+            path: stages/simulation/outputs/simulation-log.md
+            pattern: "Timeline"
+          - kind: contains
+            path: stages/simulation/outputs/simulation-log.md
+            pattern: "Inter-agent message emitted"
+      - agent: gamma
+        type: reviewer
+        reviews: beta
+        instructions: prompts/simulation-gamma.md
+    timeout_seconds: 1200
+
+  - id: review-gate
+    description: >
+      Gamma publishes a review gate artifact and the runner handles the human
+      approval gate in interactive runs.
+    tasks:
+      - agent: gamma
+        type: producer
+        artifact: stages/review-gate/outputs/review-gate.md
+        instructions: prompts/review-gate-gamma.md
+        approvals: [human]
+        dod:
+          - kind: file
+            path: stages/review-gate/outputs/review-gate.md
+            min_bytes: 120
+          - kind: contains
+            path: stages/review-gate/outputs/review-gate.md
+            pattern: "Verdict:"
+    timeout_seconds: 1800
+
+  - id: recap
+    description: >
+      Alpha assembles a final recap from prior stage outputs and records the
+      demonstrated runner and TUI capabilities.
+    tasks:
+      - agent: alpha
+        type: producer
+        artifact: stages/recap/outputs/recap.md
+        instructions: prompts/recap-alpha.md
+        dod:
+          - kind: file
+            path: stages/recap/outputs/recap.md
+            min_bytes: 200
+          - kind: contains
+            path: stages/recap/outputs/recap.md
+            pattern: "Final Status"
+          - kind: contains
+            path: stages/recap/outputs/recap.md
+            pattern: "review-gate"
+    timeout_seconds: 900
+
+artifacts:
+  - name: storyboard
+    path: stages/storyboard/outputs/storyboard.md
+    description: "Initial operator-facing storyboard for the run."
+    required: true
+  - name: simulation-log
+    path: stages/simulation/outputs/simulation-log.md
+    description: "Detailed simulation pass log with emitted events."
+    required: true
+  - name: review-gate
+    path: stages/review-gate/outputs/review-gate.md
+    description: "Review gate outcome and human-facing summary."
+    required: true
+  - name: recap
+    path: stages/recap/outputs/recap.md
+    description: "Final end-to-end recap of capabilities exercised."
+    required: true
 
 defaults:
+  stage_timeout_seconds: 900
+  agent_ready_timeout_seconds: 120
+  shutdown_grace_seconds: 15
   reprompt_cap: 3
   review_round_cap: 3
+  command_timeout_seconds: 300

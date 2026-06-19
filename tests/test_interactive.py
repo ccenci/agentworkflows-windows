@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import queue
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -14,7 +15,7 @@ from unittest.mock import MagicMock, call
 import pytest
 
 from runner.bus import Event
-from runner.interactive import InboxItem, InteractiveSession, _format_timestamp
+from runner.interactive import InboxItem, InteractiveSession, Mode, _format_timestamp
 
 
 # ---------------------------------------------------------------------------
@@ -554,6 +555,166 @@ def test_session_run_invokes_tui_when_tty(monkeypatch):
     monkeypatch.setattr(session, "_run_tui", _fake_run_tui)
     session.run()
     assert called["tui"] is True
+
+
+# ---------------------------------------------------------------------------
+# TUI behavior regressions
+# ---------------------------------------------------------------------------
+
+
+def test_tui_reply_allows_overriding_default_verdict_to_comment(monkeypatch):
+    monkeypatch.setitem(sys.modules, "urwid", SimpleNamespace(ExitMainLoop=Exception))
+    bus = MagicMock()
+    bus.emit.return_value = _make_event(seq=20, type="COMMENT", source="human", dest="reviewer")
+    session = _make_session(bus=bus)
+    event = _make_event(
+        seq=7,
+        type="DRAFT_READY",
+        source="reviewer",
+        dest="human",
+        body="Please review this draft.",
+        metadata={"stage_id": "req"},
+    )
+    session._queue.put(event)
+    session._tui_drain_events()
+
+    session._tui_input("r")
+
+    assert session._mode is Mode.REPLY
+    assert session._compose is not None
+    assert session._compose.step == "type"
+    pane_lines = session._tui_compose_pane_lines(height=8, width=80)
+    assert any("Blank line keeps the current type" in line for line in pane_lines)
+
+    for key in "COMMENT":
+        session._tui_input(key)
+    session._tui_input("enter")
+    assert session._compose is not None
+    assert session._compose.type == "COMMENT"
+    assert session._compose.step == "body"
+
+    for key in "needs more detail":
+        session._tui_input(key)
+    session._tui_input("enter")
+    session._tui_input("enter")
+
+    bus.emit.assert_called_once_with(
+        "COMMENT",
+        source="human",
+        dest="reviewer",
+        body="needs more detail",
+        metadata={
+            "reply_to_seq": 7,
+            "original_source": "reviewer",
+            "original_type": "DRAFT_READY",
+            "stage_id": "req",
+        },
+        interrupt=False,
+        in_reply_to=7,
+    )
+    assert session._compose is None
+    assert session._inbox[0].handled is True
+    assert session._mode is Mode.DETAIL
+
+
+def test_tui_list_truncates_long_body_but_detail_keeps_full_message():
+    session = _make_session()
+    long_body = "alpha " * 20 + "TAIL-SENTINEL"
+    event = _make_event(seq=9, type="QUESTION", source="architect", dest="human", body=long_body)
+    session._queue.put(event)
+    session._tui_drain_events()
+
+    list_lines = session._tui_list_lines(height=5, width=55)
+    assert any("..." in line for line in list_lines)
+    assert all("TAIL-SENTINEL" not in line for line in list_lines)
+
+    session._mode = Mode.DETAIL
+    detail_lines = session._tui_detail_lines(height=20, width=55)
+    assert any("TAIL-SENTINEL" in line for line in detail_lines)
+
+
+def test_tui_reply_uses_selected_pending_item(monkeypatch):
+    monkeypatch.setitem(sys.modules, "urwid", SimpleNamespace(ExitMainLoop=Exception))
+    bus = MagicMock()
+    bus.emit.return_value = _make_event(seq=30, type="ANSWER", source="human", dest="beta")
+    session = _make_session(bus=bus)
+    first = _make_event(seq=10, type="QUESTION", source="alpha", dest="human", body="First question")
+    second = _make_event(seq=11, type="QUESTION", source="beta", dest="human", body="Second question")
+    session._queue.put(first)
+    session._queue.put(second)
+    session._tui_drain_events()
+
+    session._selected = 1
+    session._tui_input("r")
+    assert session._compose is not None
+    assert session._compose.orig.seq == 11
+
+    session._tui_input("enter")
+    for key in "second answer":
+        session._tui_input(key)
+    session._tui_input("enter")
+    session._tui_input("enter")
+
+    bus.emit.assert_called_once_with(
+        "ANSWER",
+        source="human",
+        dest="beta",
+        body="second answer",
+        metadata={
+            "reply_to_seq": 11,
+            "original_source": "beta",
+            "original_type": "QUESTION",
+        },
+        interrupt=False,
+        in_reply_to=11,
+    )
+    assert session._inbox[0].handled is False
+    assert session._inbox[1].handled is True
+
+
+def test_tui_agent_view_shows_progress_and_cycles_logs(monkeypatch):
+    monkeypatch.setitem(sys.modules, "urwid", SimpleNamespace(ExitMainLoop=Exception))
+
+    def _log_reader(agent: str, stream: str) -> list[str]:
+        mapping = {
+            "stdout": [f"{agent} stdout line"],
+            "stderr": [f"{agent} stderr line"],
+            "copilot": [f"{agent} copilot line"],
+        }
+        return mapping[stream]
+
+    session = InteractiveSession(
+        bus=MagicMock(),
+        control=_make_control(),
+        run_id="test-run",
+        known_agents=["alpha"],
+        agents_order=["alpha"],
+        liveness_provider=lambda: {"alpha": True},
+        log_reader=_log_reader,
+        in_stream=io.StringIO(),
+        out_stream=io.StringIO(),
+        poll_interval=0.05,
+    )
+    session._queue.put(_make_event(seq=1, type="AGENT_READY", source="alpha"))
+    session._queue.put(_make_event(seq=2, type="PROGRESS", source="alpha", body="Investigating failing review path"))
+    session._tui_drain_events()
+
+    session._tui_input("a")
+    agent_lines = session._tui_agent_lines(height=5, width=100)
+    assert any("alpha" in line and "yes" in line for line in agent_lines)
+    assert any("Investigating failing review" in line for line in agent_lines)
+
+    session._tui_input("enter")
+    stdout_lines = session._tui_log_tail_lines(height=5, width=100)
+    assert any("stdout line" in line for line in stdout_lines)
+
+    session._tui_input("t")
+    stderr_lines = session._tui_log_tail_lines(height=5, width=100)
+    assert any("stderr line" in line for line in stderr_lines)
+
+    session._tui_input("t")
+    copilot_lines = session._tui_log_tail_lines(height=5, width=100)
+    assert any("copilot line" in line for line in copilot_lines)
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,9 @@ import os
 import queue
 import re
 import select
+import shutil
 import sys
+import textwrap
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Iterable, TextIO
@@ -172,7 +174,7 @@ class InteractiveSession:
         self._agent_selected: int = 0
         self._log_stream: str = "stdout"
         self._log_scroll: int = 0
-        self._log_stream_cycle: list[str] = ["stdout", "stderr", "copilot.log"]
+        self._log_stream_cycle: list[str] = ["stdout", "stderr", "copilot"]
         self._compose: ComposeState | None = None
         self._agent_statuses: dict[str, AgentStatus] = {
             n: AgentStatus(name=n) for n in self.agents_order
@@ -297,7 +299,15 @@ class InteractiveSession:
         else:
             self._write_line(header)
         if body_text:
-            self._write_line(f"  {body_text}")
+            # Wrap body text to fit within terminal width, with indentation for continuation lines
+            try:
+                term_width = shutil.get_terminal_size((80, 24)).columns
+            except Exception:
+                term_width = 80
+            indent = "  "
+            wrapped = self._wrap_text(body_text, term_width - len(indent))
+            for line in wrapped:
+                self._write_line(f"{indent}{line}")
 
     # ------------------------------------------------------------------
     # Command dispatcher
@@ -595,6 +605,20 @@ class InteractiveSession:
         self.out_stream.write(text + "\n")
         self.out_stream.flush()
 
+    def _wrap_text(self, text: str, width: int) -> list[str]:
+        """Wrap text to fit within the given width, breaking on word boundaries."""
+        if width < 10:
+            width = 10
+        # Replace newlines with spaces for wrapping, but preserve intentional line breaks
+        lines = []
+        for paragraph in text.split('\n'):
+            if not paragraph.strip():
+                lines.append("")
+            else:
+                wrapped = textwrap.fill(paragraph, width=width)
+                lines.extend(wrapped.split('\n'))
+        return lines
+
     # ==================================================================
     # urwid TUI
     # ==================================================================
@@ -780,7 +804,12 @@ class InteractiveSession:
             ev = self._rows[idx]
             marker = ">" if idx == self._selected else " "
             ts = _format_timestamp(ev.timestamp)
-            body_preview = (ev.body or "").replace("\n", " ")[:bw]
+            body_text = (ev.body or "").replace("\n", " ")
+            # Graceful truncation: show ellipsis if text exceeds column width
+            if len(body_text) > bw:
+                body_preview = body_text[:max(3, bw - 3)] + "..."
+            else:
+                body_preview = body_text
             line = (
                 f"{marker} {ev.seq:>{_COL_SEQ}}"
                 f" {ts:<{_COL_TS}}"
@@ -806,10 +835,21 @@ class InteractiveSession:
             f"  interrupt: {ev.interrupt}",
         ]
         if ev.metadata:
-            lines.append(f"  metadata:  {ev.metadata}")
+            meta_str = str(ev.metadata)
+            # Wrap metadata if it's long
+            if len(meta_str) > width - 15:
+                wrapped_meta = self._wrap_text(meta_str, width - 15)
+                lines.append(f"  metadata:  {wrapped_meta[0]}")
+                for mline in wrapped_meta[1:]:
+                    lines.append(f"             {mline}")
+            else:
+                lines.append(f"  metadata:  {meta_str}")
         lines.append("")
         body = ev.body or "(empty)"
-        for bline in body.splitlines():
+        # Wrap body text to fit within the detail view width
+        body_width = width - 4
+        wrapped_body = self._wrap_text(body, body_width)
+        for bline in wrapped_body:
             lines.append(f"  {bline}")
         return lines[:height]
 
@@ -844,10 +884,19 @@ class InteractiveSession:
             f"TYPE: {cs.type or '?'}  interrupt:{interrupt_flag}"
         )
         lines = [header_line, ""]
+        if cs.step == "dest":
+            lines.append("  Enter recipients. Use '*' for broadcast.")
+        elif cs.step == "type":
+            lines.append("  Enter message type. Blank line keeps the current type.")
         for bl in cs.body_lines:
             lines.append(f"  {bl}")
         lines.append(f"  > {cs.current_input}\u2588")  # cursor block
-        lines.append("  (blank line = send  :cancel = abort  :interrupt = toggle)")
+        if cs.step == "dest":
+            lines.append("  (Enter = set recipients  :cancel = abort  :interrupt = toggle)")
+        elif cs.step == "type":
+            lines.append("  (Enter = accept type  :cancel = abort  :interrupt = toggle)")
+        else:
+            lines.append("  (blank line = send  :cancel = abort  :interrupt = toggle)")
         return (lines + [""] * height)[:height]
 
     # ------------------------------------------------------------------
@@ -1063,13 +1112,14 @@ class InteractiveSession:
             return
         default_type = {"REVIEW_REQUEST": "APPROVE", "DRAFT_READY": "APPROVE", "QUESTION": "ANSWER"}.get(orig.type, "ANSWER")
         self._compose = ComposeState(
-            orig=orig, dest=[orig.source], type=default_type, step="body"
+            orig=orig, dest=[orig.source], type=default_type, step="type"
         )
         # Restore draft if available
         if orig.seq in self._pending_drafts:
             draft_type, draft_body = self._pending_drafts[orig.seq]
             self._compose.type = draft_type
             self._compose.body_lines = draft_body.splitlines()
+            self._compose.step = "body"
         self._mode = Mode.REPLY
 
     def _tui_start_compose(self) -> None:

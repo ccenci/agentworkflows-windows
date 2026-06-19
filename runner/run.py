@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import shutil
@@ -108,6 +109,21 @@ def _as_bool(v: Any) -> bool:
     if isinstance(v, str):
         return v.strip().lower() in {"true", "1", "yes", "on"}
     return False
+
+
+def _default_log_reader(run_dir: Path, name: str, stream: str, *, tail: int = 500) -> list[str]:
+    """Read the tail of an agent's log file (stdout.log, stderr.log, or copilot.log)."""
+    from .agents import agent_log_path
+
+    log_file = agent_log_path(run_dir, name, stream)
+    if not log_file.exists():
+        return []
+
+    try:
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        return lines[-tail:] if lines else []
+    except OSError:
+        return []
 
 
 @dataclass
@@ -478,6 +494,7 @@ def execute(
             control=control,
             run_id=run_id,
             known_agents=[a.name for a in workflow.agents],
+            log_reader=functools.partial(_default_log_reader, run_dir),
             in_stream=in_stream,
             out_stream=out_stream,
         )
