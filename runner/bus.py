@@ -59,6 +59,10 @@ class Event:
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Event":
+        metadata = d.get("metadata") or {}
+        in_reply_to = d.get("in_reply_to", metadata.get("reply_to_seq"))
+        if in_reply_to is not None:
+            in_reply_to = int(in_reply_to)
         return cls(
             seq=int(d.get("seq", 0)),
             timestamp=str(d.get("timestamp", "")),
@@ -67,9 +71,9 @@ class Event:
             dest=d.get("dest"),
             body=d.get("body"),
             interrupt=bool(d.get("interrupt", False)),
-            metadata=d.get("metadata") or {},
+            metadata=metadata,
             scope=str(d.get("scope", "")),
-            in_reply_to=d.get("in_reply_to"),
+            in_reply_to=in_reply_to,
             idempotency_key=d.get("idempotency_key"),
         )
 
@@ -180,16 +184,17 @@ class BusClient:
         idempotency_key: str | None = None,
     ) -> Event:
         args = ["emit", self.scope, event_type, "--source", source]
+        payload_meta = dict(metadata or {})
+        if in_reply_to is not None:
+            payload_meta.setdefault("reply_to_seq", in_reply_to)
         if dest:
             args += ["--dest", dest]
         if body is not None:
             args += ["--body", body]
-        if metadata is not None:
-            args += ["--metadata", json.dumps(metadata)]
+        if payload_meta:
+            args += ["--metadata", json.dumps(payload_meta)]
         if interrupt:
             args += ["--interrupt"]
-        if in_reply_to is not None:
-            args += ["--in-reply-to", str(in_reply_to)]
         if idempotency_key is not None:
             args += ["--idempotency-key", idempotency_key]
         cp = self._run(args)
@@ -211,6 +216,29 @@ class BusClient:
         timeout: float | None = None,
     ) -> Event | None:
         """Block for one matching event. Returns None on timeout."""
+        reply_filters = _as_int_list(in_reply_to)
+        if reply_filters:
+            deadline = None if timeout is None else (time.monotonic() + timeout)
+            while True:
+                remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+                if remaining is not None and remaining <= 0.05:
+                    return None
+                poll_timeout = 0.25 if remaining is None else max(0.05, min(0.25, remaining))
+                try:
+                    events = self.log(
+                        after=after,
+                        types=types,
+                        source=source,
+                        dest=dest,
+                        in_reply_to=reply_filters,
+                        timeout=poll_timeout,
+                    )
+                except subprocess.TimeoutExpired:
+                    return None
+                if events:
+                    return events[0]
+                time.sleep(0.05)
+
         args = ["wait", self.scope, "--after", str(after)]
         for t in types or []:
             args += ["--type", t]
@@ -218,8 +246,6 @@ class BusClient:
             args += ["--source", source]
         if dest:
             args += ["--dest", dest]
-        for r in _as_int_list(in_reply_to):
-            args += ["--in-reply-to", str(r)]
         if timeout is not None:
             args += ["--timeout", str(timeout)]
         # subprocess timeout is a hard upper bound; add some slack
@@ -254,8 +280,7 @@ class BusClient:
             args += ["--source", source]
         if dest:
             args += ["--dest", dest]
-        for r in _as_int_list(in_reply_to):
-            args += ["--in-reply-to", str(r)]
+        reply_filters = _as_int_list(in_reply_to)
         cp = self._run(args, timeout=timeout)
         if cp.returncode != 0:
             raise BusUnavailable(f"log failed: rc={cp.returncode} stderr={cp.stderr.strip()}")
@@ -270,6 +295,9 @@ class BusClient:
                 continue
             d.setdefault("scope", self.scope)
             events.append(Event.from_dict(d))
+        if reply_filters:
+            allowed_replies = set(reply_filters)
+            events = [ev for ev in events if ev.in_reply_to in allowed_replies]
         return events
 
     def find_reply(

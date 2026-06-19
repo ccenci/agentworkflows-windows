@@ -756,10 +756,14 @@ def test_interactive_console_approve_draft_ready(tmp_path):
     approves = [e for e in events if e.get("type") == "APPROVE" and e.get("source") == "human"]
     assert drafts, "No DRAFT_READY to human in bus log"
     assert approves, "No APPROVE from human in bus log"
-    # Correlation: APPROVE.in_reply_to must match the DRAFT_READY seq.
-    assert approves[0].get("in_reply_to") == drafts[0]["seq"], (
-        f"APPROVE in_reply_to={approves[0].get('in_reply_to')} != "
-        f"DRAFT_READY seq={drafts[0]['seq']}"
+    # Correlation: APPROVE must carry the DRAFT_READY seq as either top-level
+    # in_reply_to (newer agent-bus) or metadata.reply_to_seq (compat encoding).
+    approve_reply_seq = (
+        approves[0].get("in_reply_to")
+        or (approves[0].get("metadata") or {}).get("reply_to_seq")
+    )
+    assert approve_reply_seq == drafts[0]["seq"], (
+        f"APPROVE correlation={approve_reply_seq} != DRAFT_READY seq={drafts[0]['seq']}"
     )
 
 
@@ -830,7 +834,15 @@ def test_interactive_console_comment_then_approve(tmp_path):
     assert len(human_verdicts) == 2, f"Expected 2 human verdicts, got {len(human_verdicts)}"
     # First verdict: COMMENT in reply to first draft.
     assert human_verdicts[0]["type"] == "COMMENT"
-    assert human_verdicts[0].get("in_reply_to") == drafts[0]["seq"]
+    comment_reply_seq = (
+        human_verdicts[0].get("in_reply_to")
+        or (human_verdicts[0].get("metadata") or {}).get("reply_to_seq")
+    )
+    assert comment_reply_seq == drafts[0]["seq"]
     # Second verdict: APPROVE in reply to second draft.
     assert human_verdicts[1]["type"] == "APPROVE"
-    assert human_verdicts[1].get("in_reply_to") == drafts[1]["seq"]
+    approve_reply_seq = (
+        human_verdicts[1].get("in_reply_to")
+        or (human_verdicts[1].get("metadata") or {}).get("reply_to_seq")
+    )
+    assert approve_reply_seq == drafts[1]["seq"]
