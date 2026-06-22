@@ -9,10 +9,10 @@ Workflows themselves live in separate packages that build container images
 
 ## Quick start
 
-```bash
-runner run /workflow/workflow.yaml \
-  --input /run/inputs.yaml \
-  --run-dir /run
+```powershell
+python -m runner.cli run /path/to/your/workflow.yaml `
+  --input /path/to/your/inputs.yaml `
+  --run-dir /path/to/your/run
 ```
 
 ## Documentation
